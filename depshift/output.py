@@ -79,6 +79,12 @@ class TidyConsole(Console):
 
     def _render_buffer(self, buffer, *args, **kwargs):
         segments = list(buffer)
+        # a live display (the full-screen banner, progress bars, spinners)
+        # redraws in place: its trailing spaces erase the previous frame, so
+        # trimming them leaves old text on screen. Such output moves the
+        # cursor (control segments) or is on the alternate screen
+        if getattr(self, "is_alt_screen", False) or any(seg.control for seg in segments):
+            return super()._render_buffer(segments, *args, **kwargs)
         try:
             colours = self.color_system is not None and not self.no_color
             trimmed = list(_without_trailing_blanks(segments, colours))

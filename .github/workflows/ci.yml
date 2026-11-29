@@ -29,7 +29,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -e ".[ai,ui]"
-          pip install pytest pytest-cov
+          pip install pytest pytest-cov pyte
 
       # branch coverage; the floor only rises: lower than this fails the build
       - name: Run tests

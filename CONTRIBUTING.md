@@ -8,7 +8,7 @@ Thanks for your interest. This document covers how to get set up, what to work o
 git clone https://github.com/Astronomox/pyupcheck-Astronomox.git
 cd pyupcheck-Astronomox
 pip install -e ".[ai,ui]"
-pip install pytest pytest-cov ruff mypy
+pip install pytest pytest-cov pyte ruff mypy
 ```
 
 ## Checks

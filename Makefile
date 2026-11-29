@@ -13,7 +13,7 @@ help:
 
 install:
 	pip install -e .
-	pip install pytest pytest-cov ruff mypy
+	pip install pytest pytest-cov pyte ruff mypy
 
 test:
 	pytest tests/ --cov=depshift --cov-report=term-missing:skip-covered --cov-fail-under=89
