@@ -19,14 +19,25 @@ DATA = ('{"latest": "9.9.0", "releases": [' +
 # the banner, with PyPI's answer arriving after a moment (as it does: the
 # layout gains the release list mid-animation) and nothing fetched for real
 CHILD = f"""
-import json, time
+import json, os, sys, time
 from depshift import welcome, output
+# what the banner sees: written for the test's failure message
+try:
+    tty = os.get_terminal_size(1)
+except OSError as e:
+    tty = repr(e)
+with open(os.environ["BANNER_REPORT"], "w") as f:
+    f.write(f"isatty={{sys.stdout.isatty()}} tty={{tty}} rich={{output.console.size}} "
+            f"live={{welcome._can_go_live(output.console)}} TERM={{os.environ.get('TERM')}}")
 def fetch():
     time.sleep(0.6)
     return json.loads('{DATA}')
 welcome._fetch_pypi_data = fetch
 welcome.show_banner(output.console)
 """
+
+
+REPORT: dict = {}
 
 
 def run_banner(sizes):
@@ -37,9 +48,11 @@ def run_banner(sizes):
     import select
     import signal
     import struct
+    import tempfile
     import termios
-
     rows, cols, _ = sizes[0]
+    report = tempfile.NamedTemporaryFile("r", suffix=".txt", delete=False)
+    os.environ["BANNER_REPORT"] = report.name
     pid, fd = pty.fork()
     if pid == 0:  # the child: the banner, nothing else
         os.environ["TERM"] = "xterm-256color"
@@ -66,6 +79,8 @@ def run_banner(sizes):
                         stream.feed(os.read(fd, 65536))
                     except OSError:
                         break
+        time.sleep(0.05)
+        REPORT["child"] = open(report.name).read()
         return [line.rstrip() for line in screen.display]
     finally:
         try:
@@ -79,7 +94,7 @@ def run_banner(sizes):
 
 
 def assert_one_clean_frame(lines):
-    text = "\n".join(lines)
+    text = "\n".join(lines) + "\n\nbanner saw: " + REPORT.get("child", "?")
     assert text.count("Know if a dependency upgrade") == 1, text
     assert [ln.strip() for ln in lines if "Recent releases" in ln] == ["Recent releases"], text
     assert "press any key to exit" in text
