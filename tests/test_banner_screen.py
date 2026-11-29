@@ -63,14 +63,15 @@ def run_banner(sizes):
     os.environ["BANNER_REPORT"] = report.name
     pid, fd = pty.fork()
     if pid == 0:  # the child: the banner, nothing else
-        os.environ["TERM"] = "xterm-256color"
-        # COLUMNS/LINES (set on some CI runners) override the terminal's size
-        # in rich; the size must come from the terminal, as in real use
-        for var in ("CI", "PYUPCHECK_NO_ANIMATION", "NO_COLOR", "COLUMNS", "LINES"):
-            os.environ.pop(var, None)
+        # the banner's whole environment, given explicitly: GitHub's runners
+        # export COLUMNS=80 LINES=24, which rich prefers over the terminal's
+        # size, so the size must come from the terminal, as in real use
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("CI", "PYUPCHECK_NO_ANIMATION", "NO_COLOR", "COLUMNS", "LINES")}
+        env["TERM"] = "xterm-256color"
         # the window size is set before the banner starts: no race with the parent
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-        os.execv(sys.executable, [sys.executable, "-c", CHILD])
+        os.execve(sys.executable, [sys.executable, "-c", CHILD], env)
     screen = pyte.Screen(cols, rows)
     stream = pyte.ByteStream(screen)
     try:
