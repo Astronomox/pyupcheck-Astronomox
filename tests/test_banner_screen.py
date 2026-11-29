@@ -43,8 +43,12 @@ def run_banner(sizes):
     pid, fd = pty.fork()
     if pid == 0:  # the child: the banner, nothing else
         os.environ["TERM"] = "xterm-256color"
-        for var in ("CI", "PYUPCHECK_NO_ANIMATION", "NO_COLOR"):
+        # COLUMNS/LINES (set on some CI runners) override the terminal's size
+        # in rich; the size must come from the terminal, as in real use
+        for var in ("CI", "PYUPCHECK_NO_ANIMATION", "NO_COLOR", "COLUMNS", "LINES"):
             os.environ.pop(var, None)
+        # the window size is set before the banner starts: no race with the parent
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         os.execv(sys.executable, [sys.executable, "-c", CHILD])
     screen = pyte.Screen(cols, rows)
     stream = pyte.ByteStream(screen)
