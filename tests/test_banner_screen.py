@@ -27,8 +27,16 @@ try:
 except OSError as e:
     tty = repr(e)
 with open(os.environ["BANNER_REPORT"], "w") as f:
-    f.write(f"isatty={{sys.stdout.isatty()}} tty={{tty}} rich={{output.console.size}} "
-            f"live={{welcome._can_go_live(output.console)}} TERM={{os.environ.get('TERM')}}")
+    sizes = {{}}
+    for fd_ in (0, 1, 2):
+        try:
+            sizes[fd_] = tuple(os.get_terminal_size(fd_))
+        except OSError as e:
+            sizes[fd_] = type(e).__name__
+    f.write(f"isatty={{sys.stdout.isatty()}} tty={{tty}} fds={{sizes}} rich={{output.console.size}} "
+            f"rich_fixed={{(output.console._width, output.console._height)}} "
+            f"env={{ {{k: v for k, v in os.environ.items() if k in ('COLUMNS', 'LINES', 'TERM', 'CI', 'GITHUB_ACTIONS')}} }} "
+            f"live={{welcome._can_go_live(output.console)}}")
 def fetch():
     time.sleep(0.6)
     return json.loads('{DATA}')
