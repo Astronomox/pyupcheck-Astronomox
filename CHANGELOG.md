@@ -4,6 +4,12 @@ All notable changes to pyupcheck are documented here.
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-11-29
+
+### Fixed
+- `pyupcheck banner` in a full-screen terminal left earlier frames on screen: doubled taglines and titles, and text from the typed tips and the logo mixed into later lines ("Recent releasesupgrade will break..."). Since 0.22.1, lines had their trailing spaces trimmed, but a redraw in place needs those spaces to erase what was there. Live output (the banner, progress bars, spinners) is no longer trimmed; everything else still is
+- A new test replays the banner through a terminal emulator (pyte) at three window sizes and across resizes, and checks every line on screen. The earlier pseudo-terminal test only checked that the alternate screen was entered and left, which is why this got through
+
 ## [0.23.0] - 2026-11-28
 
 ### Fixed

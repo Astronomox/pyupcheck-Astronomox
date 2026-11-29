@@ -1,0 +1,98 @@
+"""The full-screen banner as a terminal shows it: run in a pseudo-terminal,
+its output replayed through a terminal emulator (pyte), frame after frame
+and across resizes. Each frame must fully replace the last: in 0.22.1-0.23.0
+trimming trailing spaces left earlier frames' text on screen (doubled
+taglines, "Recent releasesupgrade will break...")."""
+
+import os
+import sys
+import time
+
+import pytest
+
+pyte = pytest.importorskip("pyte")
+pytestmark = pytest.mark.skipif(not hasattr(os, "openpty") or sys.platform == "win32",
+                                reason="needs a Unix pseudo-terminal")
+
+DATA = ('{"latest": "9.9.0", "releases": [' +
+        ", ".join(f'{{"version": "9.{i}.0", "date": "2026-11-2{i}"}}' for i in range(9, 3, -1)) + "]}")
+# the banner, with PyPI's answer arriving after a moment (as it does: the
+# layout gains the release list mid-animation) and nothing fetched for real
+CHILD = f"""
+import json, time
+from depshift import welcome, output
+def fetch():
+    time.sleep(0.6)
+    return json.loads('{DATA}')
+welcome._fetch_pypi_data = fetch
+welcome.show_banner(output.console)
+"""
+
+
+def run_banner(sizes):
+    """Run the banner, resizing through ``sizes`` [(rows, cols, seconds)];
+    return the screen's lines at the end."""
+    import fcntl
+    import pty
+    import select
+    import signal
+    import struct
+    import termios
+
+    rows, cols, _ = sizes[0]
+    pid, fd = pty.fork()
+    if pid == 0:  # the child: the banner, nothing else
+        os.environ["TERM"] = "xterm-256color"
+        for var in ("CI", "PYUPCHECK_NO_ANIMATION", "NO_COLOR"):
+            os.environ.pop(var, None)
+        os.execv(sys.executable, [sys.executable, "-c", CHILD])
+    screen = pyte.Screen(cols, rows)
+    stream = pyte.ByteStream(screen)
+    try:
+        for i, (rows, cols, seconds) in enumerate(sizes):
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            if i:
+                screen.resize(rows, cols)
+                os.kill(pid, signal.SIGWINCH)
+            end = time.time() + seconds
+            while time.time() < end:
+                ready, _, _ = select.select([fd], [], [], 0.05)
+                if ready:
+                    try:
+                        stream.feed(os.read(fd, 65536))
+                    except OSError:
+                        break
+        return [line.rstrip() for line in screen.display]
+    finally:
+        try:
+            os.write(fd, b"q")
+            time.sleep(0.3)
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        os.waitpid(pid, 0)
+        os.close(fd)
+
+
+def assert_one_clean_frame(lines):
+    text = "\n".join(lines)
+    assert text.count("Know if a dependency upgrade") == 1, text
+    assert [ln.strip() for ln in lines if "Recent releases" in ln] == ["Recent releases"], text
+    assert "press any key to exit" in text
+    for line in lines:  # every release row ends with its date or its tags, nothing after
+        if "●" in line:
+            assert line.rstrip().endswith(("installed", "latest", "2026-11-24", "2026-11-25", "2026-11-26",
+                                           "2026-11-27", "2026-11-28", "2026-11-29")), line
+
+
+@pytest.mark.parametrize("rows, cols", [(45, 150), (40, 110), (30, 80)])
+def test_each_frame_replaces_the_last(rows, cols):
+    assert_one_clean_frame(run_banner([(rows, cols, 2.0)]))
+
+
+def test_resizing_leaves_nothing_behind():
+    lines = run_banner([(45, 150, 1.5), (28, 90, 1.0), (45, 150, 1.5)])
+    assert_one_clean_frame(lines)
+    # one logo, not two: five block rows and one shadow row, each drawn once
+    assert len([ln for ln in lines if "██" in ln]) == 5
+    assert len([ln for ln in lines if "╚═╝" in ln and "██" not in ln]) == 1
