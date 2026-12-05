@@ -4,6 +4,11 @@ All notable changes to pyupcheck are documented here.
 
 ## [Unreleased]
 
+## [0.23.3] - 2026-12-05
+
+### Changed
+- Example commands no longer name one package as if pyupcheck only worked with it. The website's command list reads `check {package} 3.0`, `migrate {package}` and `explain {package}`, with the placeholder set apart, and the banner's Get started list and tips read `pyupcheck check {package}` and `pyupcheck migrate {package}`. Worked examples that show real output (Flask, NumPy) are unchanged
+
 ## [0.23.2] - 2026-12-05
 
 ### Added

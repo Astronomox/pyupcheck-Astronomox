@@ -468,6 +468,7 @@ What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)):
 
 | Version | Date | Highlights |
 |---|---|---|
+| 0.23.3 | 2026-12-05 | Example commands use a `{package}` placeholder on the website and in the banner |
 | 0.23.2 | 2026-12-05 | About the creator on the website and README; the banner and PyPI name Oriola Abdullahi Adeola, with Astronomox linking to the portfolio |
 | 0.23.1 | 2026-11-29 | Full-screen banner no longer leaves earlier frames on screen (a 0.22.1 regression); a terminal-emulator test guards it |
 | 0.23.0 | 2026-11-28 | Checked against a real Flask app: 32 false alarms of 46 traced to four causes and fixed, and a missed break caught (objects shared across modules, Flask-SQLAlchemy's `db`); GitHub CLI token used; Poetry/PDM/path monorepos; local and git dependencies no longer looked up on PyPI |
