@@ -72,7 +72,10 @@ def match_usage_to_change(usage: Usage, change: ChangeEntry,
     # change "Retry.method_whitelist" vs call Retry(method_whitelist=...).
     # Passing the parameter makes the note relevant, not more certain: a
     # low-confidence note stays a mention here too
-    if usage.kwargs and change.kind in ("removed", "changed", "deprecated", "renamed"):
+    keyword_only = bool(_KEYWORD_ONLY.search(change.description)) \
+        and not _POSITIONAL_ONLY.search(change.description)
+    if usage.kwargs and change.kind in ("removed", "changed", "deprecated", "renamed") and not keyword_only:
+        # (a parameter that became keyword-only is passed right by keyword)
         parts = change.api.rstrip("()").split(".")
         param = parts[-1]
         owner = parts[-2] if len(parts) > 1 else None
@@ -86,9 +89,11 @@ def match_usage_to_change(usage: Usage, change: ChangeEntry,
         # only calls that pass that value
         return None
 
-    if _POSITIONAL.search(change.description) and not _POSITIONAL_ONLY.search(change.description):
+    if (_POSITIONAL.search(change.description) or keyword_only) and not _POSITIONAL_ONLY.search(change.description):
         # "Passing arguments to pytest.fixture() as positional arguments is
-        # deprecated": only calls that pass a positional argument
+        # deprecated", "All parameters to ``MultiCursor`` starting from
+        # *useblit* are becoming keyword-only": only calls that pass a
+        # positional argument
         positional = next((int(a[4:]) for a in usage.call_args or [] if a.startswith("pos:")), 0)
         if positional == 0:
             return None
@@ -123,6 +128,13 @@ def match_usage_to_change(usage: Usage, change: ChangeEntry,
         # them all on the import line is noise
         return None
 
+    # notes name a member by its class ("the ``font_family`` attribute of
+    # ``TexManager``"), code reaches it through a module or an object:
+    # matplotlib.texmanager.TexManager.font_family, app.config.from_json
+    short = change_api[len(package) + 1:]
+    if "." in short and (usage_api.endswith(f".{short}") or f".{short}." in usage_api):
+        return Risk(usage=usage, change=change, severity=sev())
+
     # change is a child of something the usage touches. Not for a class:
     # using ``FastAPI`` doesn't use ``FastAPI.openapi_prefix``; if your code
     # used the member (or passed it), it is matched directly above
@@ -156,7 +168,8 @@ def _passes(code: str, value: str) -> bool:
 
 
 _POSITIONAL = re.compile(r"\bpositional(?:ly)?\s+(?:arguments?|args?|parameters?)\b|\bpositionally\b", re.IGNORECASE)
-_POSITIONAL_ONLY = re.compile(r"\bpositional[- ]only\b|\bkeyword[- ]only\b", re.IGNORECASE)
+_POSITIONAL_ONLY = re.compile(r"\bpositional[- ]only\b", re.IGNORECASE)
+_KEYWORD_ONLY = re.compile(r"\bkeyword[- ]only\b", re.IGNORECASE)
 _PARAM_WORDS = re.compile(r"\b(?:param(?:eter)?s?|arguments?|args?|kwargs?|keywords?|options?)\b", re.IGNORECASE)
 
 
