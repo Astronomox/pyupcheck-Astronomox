@@ -404,6 +404,13 @@ To contribute, open an issue describing what you want to work on, then submit a 
 
 If you find a package whose changelog pyupcheck fails to parse correctly, open an issue with the package name and version range. That is the most common and most impactful thing to fix.
 
+## About the creator
+
+pyupcheck is built by **Oriola Abdullahi Adeola** ([Astronomox](https://abdullahioriola.vercel.app/)): full-stack developer and Data Science student at the University of Lagos, based in Lagos, Nigeria. Self-taught since July 2023, with more than a dozen production apps shipped across healthtech, fintech, HR-tech and edtech.
+
+- Portfolio: [abdullahioriola.vercel.app](https://abdullahioriola.vercel.app/)
+- GitHub: [@Astronomox](https://github.com/Astronomox)
+
 ## License
 
 MIT
@@ -461,6 +468,7 @@ What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)):
 
 | Version | Date | Highlights |
 |---|---|---|
+| 0.23.2 | 2026-12-05 | About the creator on the website and README; the banner and PyPI name Oriola Abdullahi Adeola, with Astronomox linking to the portfolio |
 | 0.23.1 | 2026-11-29 | Full-screen banner no longer leaves earlier frames on screen (a 0.22.1 regression); a terminal-emulator test guards it |
 | 0.23.0 | 2026-11-28 | Checked against a real Flask app: 32 false alarms of 46 traced to four causes and fixed, and a missed break caught (objects shared across modules, Flask-SQLAlchemy's `db`); GitHub CLI token used; Poetry/PDM/path monorepos; local and git dependencies no longer looked up on PyPI |
 | 0.22.1 | 2026-11-28 | False alarms from vague release notes on calls that pass the parameter fixed (found on a real Flask project); uv workspaces; `ui` fits any window; diffs fold cleanly; no trailing spaces; branch coverage 90% |

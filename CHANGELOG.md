@@ -4,6 +4,15 @@ All notable changes to pyupcheck are documented here.
 
 ## [Unreleased]
 
+## [0.23.2] - 2026-12-05
+
+### Added
+- An "About the creator" section on the website and in the README: Oriola Abdullahi Adeola, with Astronomox linking to the portfolio (https://abdullahioriola.vercel.app/) and the GitHub profile. The website's footer credits the creator, and the navigation links to the section
+- The banner's Author row reads "Oriola Abdullahi Adeola (Astronomox)", with Astronomox a clickable link to the portfolio in terminals that support links
+
+### Changed
+- Package metadata names Oriola Abdullahi Adeola as the author and lists the portfolio among the project links on PyPI
+
 ## [0.23.1] - 2026-11-29
 
 ### Fixed

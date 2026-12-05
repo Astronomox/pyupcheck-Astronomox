@@ -195,3 +195,12 @@ def test_first_run_with_a_read_only_home(monkeypatch, tmp_path):
     out = io.StringIO()
     w.show_if_first_run(Console(file=out, width=100))  # still greets; never crashes
     assert "9.9.0" in out.getvalue()
+
+
+def test_author_row_names_the_creator_and_links_the_portfolio():
+    con = Console(file=io.StringIO(), width=100, force_terminal=True, color_system="truecolor")
+    con.print(w.info_block(con, DATA))
+    out = con.file.getvalue()
+    assert "Oriola Abdullahi Adeola" in out and "Astronomox" in out
+    assert w.PORTFOLIO_URL in out  # Astronomox is a clickable link (OSC 8) to the portfolio
+    assert "AgbaDev" not in out
