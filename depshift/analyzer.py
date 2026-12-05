@@ -79,8 +79,12 @@ def match_usage_to_change(usage: Usage, change: ChangeEntry,
         parts = change.api.rstrip("()").split(".")
         param = parts[-1]
         owner = parts[-2] if len(parts) > 1 else None
-        callee = usage.attr_chain.split(".")[-1]
-        if param in usage.kwargs and owner is not None and owner == callee:
+        chain = usage.attr_chain.split(".")
+        callee = chain[-1]
+        # "``json`` functions no longer take an ``encoding`` parameter": a
+        # function of that module, flask.json.dumps(encoding=...)
+        in_module = owner is not None and owner.islower() and len(chain) > 2 and chain[-2] == owner
+        if param in usage.kwargs and owner is not None and (owner == callee or in_module):
             return Risk(usage=usage, change=change, severity=sev())
 
     value = _PASSING_VALUE.search(change.description)
@@ -132,8 +136,22 @@ def match_usage_to_change(usage: Usage, change: ChangeEntry,
     # ``TexManager``"), code reaches it through a module or an object:
     # matplotlib.texmanager.TexManager.font_family, app.config.from_json
     short = change_api[len(package) + 1:]
-    if "." in short and (usage_api.endswith(f".{short}") or f".{short}." in usage_api):
-        return Risk(usage=usage, change=change, severity=sev())
+    if "." in short:
+        tails = [short]
+        head, _, rest = short.partition(".")
+        if head.startswith("_") and "." in rest:
+            # SQLAlchemy's docs write :class:`_engine.Engine` for
+            # sqlalchemy.engine.Engine: a private first part is a docs alias
+            tails.append(rest)
+        for tail in tails:
+            if usage_api.endswith(f".{tail}") or f".{tail}." in usage_api:
+                return Risk(usage=usage, change=change, severity=sev())
+            # an object made by a factory named for its class:
+            # create_engine("...").execute is Engine.execute
+            cls = tail.split(".")[-2]
+            made = ".".join(cls if _makes(p, cls) else p for p in usage_api.split("."))
+            if made != usage_api and (made.endswith(f".{tail}") or f".{tail}." in made):
+                return Risk(usage=usage, change=change, severity=sev())
 
     # change is a child of something the usage touches. Not for a class:
     # using ``FastAPI`` doesn't use ``FastAPI.openapi_prefix``; if your code
@@ -165,6 +183,16 @@ def _passes(code: str, value: str) -> bool:
         inner = value[1:-1]
         return f'"{inner}"' in code or f"'{inner}'" in code
     return re.search(rf"\b{value}\b", code) is not None
+
+
+_FACTORY = re.compile(r"(?:create|make|new|build|open)_?([A-Za-z]\w*)")
+
+
+def _makes(name: str, cls: str) -> bool:
+    """Is ``name`` a factory named for class ``cls`` (create_engine makes an
+    Engine, make_pipeline a Pipeline, create_async_engine an AsyncEngine)?"""
+    m = _FACTORY.fullmatch(name)
+    return m is not None and cls[:1].isupper() and m.group(1).replace("_", "").lower() == cls.lower()
 
 
 _POSITIONAL = re.compile(r"\bpositional(?:ly)?\s+(?:arguments?|args?|parameters?)\b|\bpositionally\b", re.IGNORECASE)
