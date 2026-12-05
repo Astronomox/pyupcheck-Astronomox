@@ -344,3 +344,31 @@ def test_cache_clear_and_completion(monkeypatch):
     assert "Removed 3 cached entries." in run("cache-clear").output
     for shell in ("bash", "zsh", "fish", "powershell"):
         assert "_PYUPCHECK_COMPLETE" in run("install-completion", shell).output
+
+
+# ── placeholders copied from the docs ─────────────────────────────────────────
+
+@pytest.mark.parametrize("args, says", [
+    (["check", "{package}"], "replace it with a package name, like: pyupcheck check requests"),
+    (["check", "{package}", "3.0"], "{package} is a placeholder"),
+    (["check", "requests", "{version}"], "replace it with a version number, like 3.0"),
+    (["migrate", "<package>"], "like: pyupcheck migrate requests"),
+    (["explain", "[package]"], "[package] is a placeholder"),
+    (["check-all", "flask", "{package}"], "{package} is a placeholder"),
+    (["diff", "numpy", "<from>", "2.0"], "<from> is a placeholder"),
+    (["scan", "{package}"], "{package} is a placeholder"),
+    (["versions", "{package}"], "{package} is a placeholder"),
+])
+def test_placeholders_get_a_hint_not_a_lookup(args, says, monkeypatch):
+    def never(*a, **k):
+        raise AssertionError("a placeholder must not be looked up")
+    for name in ("run_check", "get_pypi_info", "get_available_versions", "plan_project_migration"):
+        monkeypatch.setattr(cli, name, never)
+    r = CliRunner().invoke(cli.main, args)
+    assert r.exit_code == 2 and says in r.output
+
+
+def test_real_names_are_not_placeholders(project, monkeypatch):
+    monkeypatch.setattr(cli, "run_check", lambda *a, **k: result())
+    for name in ("requests", "requests[socks]", "zope.interface", "Flask_SQLAlchemy"):
+        assert run("check", name, "-d", str(project)).exit_code == 0, name
