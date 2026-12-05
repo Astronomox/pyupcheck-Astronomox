@@ -229,8 +229,8 @@ def info_block(console: Console, data: dict, width: int | None = None,
         suggestions.append(("pip install -U pyupcheck" if tiny else "python -m pip install -U pyupcheck",
                             "get the latest version"))
     suggestions += [("pyupcheck check-all", "check every dependency"),
-                    ("pyupcheck check flask", "check one package"),
-                    ("pyupcheck migrate numpy 2", "rewrite code that would break"),
+                    ("pyupcheck check {package}", "check one package"),
+                    ("pyupcheck migrate {package}", "rewrite code that would break"),
                     ("pyupcheck --help", "all commands")]
     for cmd, what in suggestions:
         if width >= 64:
@@ -268,7 +268,7 @@ def _print_banner(console: Console) -> None:
 
 TIPS = (
     "pyupcheck check-all --deep  compares the real API of both versions",
-    "pyupcheck migrate numpy 2  shows the diff; add --write to apply it",
+    "pyupcheck migrate {package}  shows the diff; add --write to apply it",
     "pyupcheck fix  moves every pin to the highest version that's safe",
     "pyupcheck watch  re-checks whenever a dependency changes",
     "pyupcheck review --base main  for pull requests, with a comment",

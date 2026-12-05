@@ -220,6 +220,7 @@ section{padding:96px 0;position:relative}
 
 /* ── commands ───────────────────────────────────────────────────────── */
 .cmds{display:grid;grid-template-columns:repeat(2,1fr);gap:14px}
+.cmd code var{font-style:normal;color:#57534e}  /* the chips stay pastel in both themes */
 .cmd{display:grid;grid-template-columns:minmax(150px,auto) 1fr;gap:16px;align-items:center;border:var(--b);border-radius:var(--r-sm);
   background:var(--surface);padding:14px 16px;box-shadow:var(--sh-sm)}
 .cmd > code{font:600 .9rem/1.2 var(--ff-mono);background:var(--yel);color:#1a1a1a;border:2px solid var(--line);border-radius:7px;padding:7px 9px;white-space:nowrap;justify-self:start}
@@ -470,13 +471,13 @@ footer a:hover{text-decoration:underline}
     </div>
     <div class="cmds">
       <div class="cmd reveal"><code>check-all</code><span>Check every dependency against its newest allowed version.</span></div>
-      <div class="cmd reveal"><code>check flask 3.0</code><span>Check one package against one version.</span></div>
-      <div class="cmd reveal"><code>migrate numpy</code><span>Rewrite your code for the upgrade (diff first, <code>--write</code> to apply).</span></div>
+      <div class="cmd reveal"><code>check <var>{package}</var> 3.0</code><span>Check one package's upgrade to the version you name, or to its newest allowed version if you leave it out.</span></div>
+      <div class="cmd reveal"><code>migrate <var>{package}</var></code><span>Rewrite your code for the upgrade (diff first, <code>--write</code> to apply).</span></div>
       <div class="cmd reveal"><code>outdated --safe</code><span>Newest version per dependency, and the highest that's safe for you.</span></div>
       <div class="cmd reveal"><code>fix</code><span>Move each pin to its highest safe version.</span></div>
       <div class="cmd reveal"><code>review --base main</code><span>Check what a pull request's version changes break.</span></div>
       <div class="cmd reveal"><code>watch</code><span>Re-check as lockfiles change, and when new releases land.</span></div>
-      <div class="cmd reveal"><code>explain pandas</code><span>Ask Claude how to fix what <code>migrate</code> can't.</span></div>
+      <div class="cmd reveal"><code>explain <var>{package}</var></code><span>Ask Claude how to fix what <code>migrate</code> can't.</span></div>
     </div>
   </div>
 </section>
