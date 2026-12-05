@@ -25,7 +25,7 @@ def found(directory, names, **kw):
 
 def everything_parsed(monkeypatch):
     """Scan without skipping anything: what the scan found before."""
-    monkeypatch.setattr(scanner, "_may_use", lambda source, names, objects: bool(names))
+    monkeypatch.setattr(scanner, "_may_use", lambda source, names, *reached: bool(names))
     monkeypatch.setattr(scanner, "_notebook_may_use", lambda text, names: bool(names))
     scanner.clear_memo()
 
