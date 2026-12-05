@@ -239,6 +239,15 @@ section{padding:96px 0;position:relative}
 
 /* ── FAQ ────────────────────────────────────────────────────────────── */
 .faq{display:grid;gap:14px;max-width:860px}
+.creator{display:grid;grid-template-columns:auto 1fr;gap:28px;align-items:start;max-width:860px;
+  border:var(--b);border-radius:22px;background:var(--surface);box-shadow:10px 10px 0 var(--line);padding:32px}
+.creator .mono{width:88px;height:88px;border:var(--b);border-radius:50%;background:var(--lav);color:#1a1a1a;
+  display:grid;place-items:center;font:700 1.8rem/1 var(--ff-title)}
+.creator h3{font:700 1.5rem/1.2 var(--ff-title);margin:0}
+.creator .role{color:var(--muted);margin-top:6px}
+.creator p.bio{margin-top:14px;max-width:60ch}
+.creator .links{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}
+@media (max-width:640px){.creator{grid-template-columns:1fr;padding:24px;box-shadow:6px 6px 0 var(--line)}}
 .faq details{border:var(--b);border-radius:var(--r-sm);background:var(--surface);box-shadow:var(--sh-sm)}
 .faq summary{cursor:pointer;list-style:none;padding:18px 54px 18px 20px;font:600 1.06rem/1.35 var(--ff-title);position:relative}
 .faq summary::-webkit-details-marker{display:none}
@@ -294,6 +303,7 @@ footer a:hover{text-decoration:underline}
       <a class="hide-sm" href="#features">Features</a>
       <a class="hide-sm" href="#ci">CI</a>
       <a class="hide-sm" href="#faq">FAQ</a>
+      <a class="hide-sm" href="#creator">Creator</a>
       <button class="btn theme-btn" id="theme" type="button" aria-label="Switch between light and dark">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
       </button>
@@ -519,6 +529,28 @@ footer a:hover{text-decoration:underline}
   </div>
 </section>
 
+<!-- ═══ creator ═══ -->
+<section id="creator" aria-labelledby="creator-h">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <span class="tag">About the creator</span>
+      <h2 id="creator-h">Built by one developer in Lagos.</h2>
+    </div>
+    <div class="creator reveal">
+      <div class="mono" aria-hidden="true">OA</div>
+      <div>
+        <h3>Oriola Abdullahi Adeola</h3>
+        <p class="role">Full-stack developer · Data Science student, University of Lagos · Lagos, Nigeria</p>
+        <p class="bio">Self-taught since July 2023, with more than a dozen production apps shipped across healthtech, fintech, HR-tech and edtech, most of them live and used by real people. pyupcheck is open source: issues and pull requests are welcome.</p>
+        <div class="links">
+          <a class="btn primary" href="https://abdullahioriola.vercel.app/" target="_blank" rel="noopener">Astronomox · portfolio</a>
+          <a class="btn" href="https://github.com/Astronomox" target="_blank" rel="noopener">GitHub @Astronomox</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <!-- ═══ final CTA ═══ -->
 <section class="final" aria-labelledby="final-h">
   <div class="wrap">
@@ -544,7 +576,7 @@ footer a:hover{text-decoration:underline}
 
 <footer>
   <div class="wrap">
-    <span>pyupcheck · MIT licensed · made for people who've been burned by <code>pip install -U</code></span>
+    <span>pyupcheck · MIT licensed · built by <a href="https://abdullahioriola.vercel.app/" target="_blank" rel="noopener">Oriola Abdullahi Adeola (Astronomox)</a></span>
     <nav aria-label="Footer">
       <a href="https://github.com/Astronomox/pyupcheck-Astronomox" target="_blank" rel="noopener">GitHub</a>
       <a href="https://pypi.org/project/pyupcheck/" target="_blank" rel="noopener">PyPI</a>

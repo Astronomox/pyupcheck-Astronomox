@@ -26,6 +26,8 @@ from depshift import __version__
 MARKER = Path.home() / ".cache" / "pyupcheck" / ".welcomed"
 PYPI_URL = "https://pypi.org/project/pyupcheck"
 GITHUB_URL = "https://github.com/Astronomox/pyupcheck-Astronomox"
+AUTHOR = "Oriola Abdullahi Adeola"
+PORTFOLIO_URL = "https://abdullahioriola.vercel.app/"
 TAGLINE = "Know if a dependency upgrade will break your code before you run it."
 
 # ANSI Shadow letters, each six rows of equal width
@@ -174,7 +176,8 @@ def info_block(console: Console, data: dict, width: int | None = None,
                   else _short(GITHUB_URL),
                   style=f"link {GITHUB_URL} #79C0FF")
     rows = [("Installed", Text(installed, style="bold")), ("Latest", latest_cell),
-            ("PyPI", pypi), ("GitHub", github), ("Author", Text("AgbaDev (Astronomox)"))]
+            ("PyPI", pypi), ("GitHub", github),
+            ("Author", Text.assemble(AUTHOR, " (", ("Astronomox", f"link {PORTFOLIO_URL} #79C0FF"), ")"))]
 
     grid = Table.grid(padding=(0, 2))
     if tiny:  # one column: values only, each says what it is

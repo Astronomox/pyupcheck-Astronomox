@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyupcheck"
-version = "0.23.1"
+version = "0.23.2"
 description = "Check if upgrading a Python dependency will break your code"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
-authors = [{name = "AgbaDev"}]
+authors = [{name = "Oriola Abdullahi Adeola"}]
 keywords = ["cli", "dependency", "upgrade", "migration", "breaking-changes"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -41,6 +41,7 @@ pyupcheck = "depshift.cli:main"
 Homepage = "https://astronomox.github.io/pyupcheck-Astronomox/"
 Repository = "https://github.com/Astronomox/pyupcheck-Astronomox"
 Issues = "https://github.com/Astronomox/pyupcheck-Astronomox/issues"
+Author = "https://abdullahioriola.vercel.app/"
 
 [tool.setuptools.packages.find]
 include = ["depshift*"]
