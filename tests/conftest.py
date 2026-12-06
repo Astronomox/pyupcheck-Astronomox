@@ -34,6 +34,7 @@ def _private_cache(monkeypatch, tmp_path):
     import depshift.cache
     monkeypatch.setattr(depshift.cache, "CACHE_DIR", tmp_path / "pyupcheck-cache")
     monkeypatch.setattr(depshift.cache, "_disabled", False)
+    monkeypatch.setattr(depshift.cache, "_rebuilt", False)
 
 
 @pytest.fixture(autouse=True)

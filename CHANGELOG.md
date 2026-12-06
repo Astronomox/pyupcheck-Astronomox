@@ -2,10 +2,21 @@
 
 All notable changes to pyupcheck are documented here.
 
-## [Unreleased]
+## [0.26.0] - 2026-12-06
+
+The cache is one SQLite database, and reading release notes is its own module. The first run after upgrading fetches everything again.
 
 ### Changed
+- **The cache is one SQLite database**, `cache.sqlite3` in the cache folder, with each entry compressed. A cold `check-all --deep` of the 69-dependency project from 0.25.0 leaves 2.2 MB in one file instead of 13.5 MB in 255. Runs at the same time (`watch` and a `check`, say) share it safely, a run that is killed leaves nothing half-written, and keeping it under 300 MB no longer reads the whole folder. A damaged database is replaced. Where the database can't be used (a Python built without sqlite3, a read-only folder), entries are kept in memory for the run. The files 0.25.0 and earlier kept are removed the first time, only those named the way pyupcheck named them
+- The GitHub Action example in the README and on the website pins `@v0.25.0`
 - The licence files, the GitHub Action and the VS Code extension name the author in full, Oriola Abdullahi Adeola, as PyPI, the README, the website and the welcome screen already did. The licences said AgbaDev and the Action said Astronomox; Astronomox stays where it is an identifier (the GitHub owner, the repository, the extension's publisher ID) and as the link to the portfolio
+
+### Fixed
+- **A changelog link that always fails is remembered.** When every address tried for the changelog a project links from PyPI failed, the answer "no changelog here" wasn't kept, so each run asked again: SQLAlchemy's docs answer two of those addresses with endless redirects. Redirect loops, pages too large to read and unusable addresses now count as no changelog, asked again after a week or a new release; timeouts and dropped connections are still retried on the next run
+
+### Internal
+- **Reading release notes is its own module**, `depshift/release_notes.py`: the 2,246 lines that turn notes into changes, with no network and no cache, moved out of `changelog.py`, which keeps finding and fetching them (1,376 lines, from 3,869). The definitions moved unchanged, chosen by following what the parsing functions use, and `release_notes.py` never imports `changelog.py`. The benchmark's results are identical
+- Tests for the cache: a damaged database, compression, entries in memory without sqlite3, eight threads at once, least recently used entries pruned first, and only pyupcheck's own old files removed
 
 ## [0.25.0] - 2026-12-06
 

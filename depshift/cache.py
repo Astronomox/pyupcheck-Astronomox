@@ -1,14 +1,31 @@
-"""Local response cache with TTL."""
+"""Local response cache: one SQLite database in the cache folder.
 
-import hashlib
+Each entry is stored compressed, with when it was written (``ttl`` and
+``since`` are measured from that) and when it was last used (the least
+recently used go first when the cache outgrows its limit). One database
+rather than a file per entry: a run looks up hundreds of entries, and on
+Windows each file opened is also scanned by antivirus software.
+
+Where the database can't be used (a Python built without sqlite3, a
+read-only folder), entries are kept in memory for the run instead."""
+
+import atexit
 import json
 import os
+import re
 import threading
 import time
+import zlib
 from pathlib import Path
 from typing import Any
 
+try:
+    import sqlite3
+except ImportError:  # some Python builds (pyenv without libsqlite3) lack it
+    sqlite3 = None  # type: ignore[assignment]
+
 CACHE_DIR = Path(os.environ.get("PYUPCHECK_CACHE_DIR", Path.home() / ".cache" / "pyupcheck"))
+DB_NAME = "cache.sqlite3"
 # How long an entry is trusted depends on what it describes:
 DEFAULT_TTL = 24 * 3600            # what PyPI lists: new releases appear any time
 NOTES_TTL = 7 * 24 * 3600          # release notes and file listings; callers also pass
@@ -16,18 +33,37 @@ NOTES_TTL = 7 * 24 * 3600          # release notes and file listings; callers al
 LOCATION_TTL = 30 * 24 * 3600      # where a project keeps its notes: rarely moves
 IMMUTABLE_TTL = 90 * 24 * 3600     # what a published release contains never changes
 MAX_CACHE_BYTES = 300 * 1024 * 1024  # least recently used entries go above this
+_TOUCH_AFTER = 3600   # a hit marks its entry used at most once an hour: reads stay reads
+_PRUNE_EVERY = 2000   # writes between size checks in a long run (watch)
 
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS entries (
+    key TEXT PRIMARY KEY,
+    written REAL NOT NULL,
+    used REAL NOT NULL,
+    size INTEGER NOT NULL,
+    value BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS entries_by_use ON entries (used);
+"""
+# files of the versions that kept one file per entry (named by a hash of the key)
+_LEGACY = re.compile(r"[0-9a-f]{32}(\.\d+\.\d+\.tmp|\.json)")
+
+_Error: tuple[type[Exception], ...] = (sqlite3.Error,) if sqlite3 else ()
+
+_now = time.time
 _disabled = False
+_lock = threading.Lock()
+_conn: "sqlite3.Connection | None" = None
+_opened: tuple[str, int] | None = None   # (database, process) _conn belongs to
+_memory: dict[str, tuple[float, float, bytes]] = {}  # when the database can't be used
+_rebuilt = False
+_writes = 0
 
 
 def disable_cache():
     global _disabled
     _disabled = True
-
-
-def _key_path(key: str) -> Path:
-    h = hashlib.sha256(key.encode()).hexdigest()[:32]
-    return CACHE_DIR / f"{h}.json"
 
 
 def cache_get(key: str, ttl: int = DEFAULT_TTL, since: float | None = None) -> Any | None:
@@ -36,120 +72,263 @@ def cache_get(key: str, ttl: int = DEFAULT_TTL, since: float | None = None) -> A
     the source is known to have changed, such as a new release)."""
     if _disabled:
         return None
-    path = _key_path(key)
-    try:
-        if not path.exists():
+    now = _now()
+    with _lock:
+        conn = _database()
+        try:
+            if conn is None:
+                row = _memory.get(key)
+            else:
+                row = conn.execute("SELECT written, used, value FROM entries WHERE key = ?",
+                                   (key,)).fetchone()
+            if row is None:
+                return None
+            written, used, blob = row
+        except _Error as e:
+            _failed(e)
             return None
-        with open(path, encoding="utf-8") as f:
-            entry = json.load(f)
-        if time.time() - entry["ts"] > ttl:
-            path.unlink(missing_ok=True)
-            return None
-        if since is not None and entry["ts"] < since:
+        if now - written > ttl or (since is not None and written < since):
             return None  # stale, but kept: the refreshed value replaces it
-        try:
-            os.utime(path)  # recently used: pruned last
-        except OSError:
-            pass
-        return entry["data"]
-    except Exception:
+        if conn is not None and now - used > _TOUCH_AFTER:
+            try:
+                conn.execute("UPDATE entries SET used = ? WHERE key = ?", (now, key))
+            except _Error:
+                pass  # another process is writing: still a hit
+    try:
+        return json.loads(zlib.decompress(blob))
+    except (zlib.error, ValueError):
         return None
-
-
-_dir_ready: Path | None = None
-
-
-def _ensure_dir() -> None:
-    """The cache folder, readable only by you: with a token it can hold the
-    file listings of private repositories. A folder made by an older version
-    is tightened too (once per run)."""
-    global _dir_ready
-    if _dir_ready == CACHE_DIR:
-        return
-    CACHE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    try:
-        os.chmod(CACHE_DIR, 0o700)  # mkdir's mode is masked by the umask
-    except OSError:
-        pass
-    _dir_ready = CACHE_DIR
-    prune()
-
-
-def prune(limit: int = MAX_CACHE_BYTES) -> int:
-    """Keep the cache under ``limit`` bytes: when it is over, delete the
-    least recently used entries until it is at three quarters of the limit.
-    Also removes temporary files a crashed run left behind. Returns how
-    many files were deleted."""
-    entries = []
-    total = 0
-    removed = 0
-    stale_tmp = time.time() - 3600
-    try:
-        with os.scandir(CACHE_DIR) as it:
-            for e in it:
-                try:
-                    st = e.stat()
-                except OSError:
-                    continue
-                if e.name.endswith(".tmp") and st.st_mtime < stale_tmp:
-                    try:
-                        os.unlink(e.path)
-                        removed += 1
-                    except OSError:
-                        pass
-                elif e.name.endswith(".json"):
-                    entries.append((st.st_mtime, st.st_size, e.path))
-                    total += st.st_size
-    except OSError:
-        return removed
-    if total <= limit:
-        return removed
-    for _used, size, path in sorted(entries):
-        if total <= limit * 3 // 4:
-            break
-        try:
-            os.unlink(path)
-            total -= size
-            removed += 1
-        except OSError:
-            pass
-    return removed
 
 
 def cache_set(key: str, data: Any):
     if _disabled:
         return
-    tmp = None
     try:
-        _ensure_dir()
-        path = _key_path(key)
-        # dumps, not dump: dump streams through the pure-Python encoder, which
-        # took a third of a cold deep check for a large package
-        text = json.dumps({"ts": time.time(), "data": data}, separators=(",", ":"))
-        # write then rename: a reader on another thread never sees half a file.
-        # The temporary file is created new (never an existing file or link)
-        # and private to you.
-        tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, path)
-        tmp = None
+        blob = zlib.compress(json.dumps(data, separators=(",", ":")).encode(), 6)
     except Exception:
-        pass
-    finally:
-        if tmp is not None:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+        return  # not something JSON can hold: not cached
+    global _writes
+    now = _now()
+    with _lock:
+        conn = _database()
+        if conn is None:
+            _memory[key] = (now, now, blob)
+            return
+        try:
+            conn.execute("INSERT OR REPLACE INTO entries (key, written, used, size, value) "
+                         "VALUES (?, ?, ?, ?, ?)", (key, now, now, len(key) + len(blob), blob))
+            _writes += 1
+            if _writes % _PRUNE_EVERY == 0:
+                _prune(conn, MAX_CACHE_BYTES)
+        except _Error as e:
+            _failed(e)
+
+
+def prune(limit: int = MAX_CACHE_BYTES) -> int:
+    """Keep the cache under ``limit`` bytes: when it is over, delete the
+    least recently used entries until it is at three quarters of the limit.
+    Returns how many entries were deleted. Runs once when a run first uses
+    the cache, and every few thousand writes after that."""
+    with _lock:
+        conn = _database()
+        return 0 if conn is None else _prune(conn, limit)
+
+
+def usage() -> tuple[int, int]:
+    """How many entries the cache holds, and their size in bytes."""
+    with _lock:
+        conn = _database()
+        if conn is None:
+            return len(_memory), sum(len(k) + len(v[2]) for k, v in _memory.items())
+        try:
+            count, size = conn.execute("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM entries").fetchone()
+            return count, size
+        except _Error as e:
+            _failed(e)
+            return 0, 0
 
 
 def cache_clear() -> int:
-    """Delete all cache entries. Returns count removed."""
-    count = 0
-    if CACHE_DIR.exists():
-        for f in CACHE_DIR.glob("*.json"):
-            f.unlink(missing_ok=True)
-            count += 1
+    """Delete every cache entry, and the files of versions that kept one
+    file per entry. Returns how many entries were removed."""
+    count = _remove_legacy_files()
+    with _lock:
+        if not (CACHE_DIR / DB_NAME).exists() and not _memory:
+            return count
+        conn = _database()
+        if conn is None:
+            count += len(_memory)
+            _memory.clear()
+            return count
+        try:
+            count += conn.execute("DELETE FROM entries").rowcount
+            conn.execute("PRAGMA incremental_vacuum").fetchall()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        except _Error as e:
+            _failed(e)
     return count
+
+
+# ── the database ──────────────────────────────────────────────────────────────
+# Everything below runs with _lock held.
+
+def _database() -> "sqlite3.Connection | None":
+    """The open database: opened (created, or made again when damaged) on
+    first use in this process and folder. None when it can't be used, and
+    entries go to memory instead."""
+    global _conn, _opened
+    path = CACHE_DIR / DB_NAME
+    here = (str(path), os.getpid())
+    if _opened == here:
+        return _conn
+    if _conn is not None and _opened is not None and _opened[1] == here[1]:
+        _close_quietly(_conn)  # another folder (tests)
+    # a connection a parent process opened is never used, nor closed, here
+    _conn, _opened = None, here
+    _memory.clear()
+    if sqlite3 is None:
+        return None
+    try:
+        _conn = _open(path)
+    except (OSError, sqlite3.Error):
+        return None
+    _prune(_conn, MAX_CACHE_BYTES)
+    return _conn
+
+
+def _open(path: Path) -> "sqlite3.Connection":
+    _ensure_dir()
+    created = _create(path)
+    for attempt in range(2):
+        conn = sqlite3.connect(str(path), timeout=10, check_same_thread=False, isolation_level=None)
+        try:
+            if created:
+                conn.execute("PRAGMA auto_vacuum = INCREMENTAL")  # before the first table
+            conn.execute("PRAGMA journal_mode = WAL").fetchall()
+            conn.execute("PRAGMA synchronous = NORMAL")
+            conn.executescript(_SCHEMA)
+        except sqlite3.OperationalError:
+            conn.close()
+            raise  # busy for 10 s, read-only, disk full: not damage
+        except sqlite3.DatabaseError:  # not a database, or damaged: start again
+            conn.close()
+            if attempt:
+                raise
+            _remove_database(path)
+            created = _create(path)
+            continue
+        if created:
+            _remove_legacy_files()
+        return conn
+    raise AssertionError("unreachable")
+
+
+def _create(path: Path) -> bool:
+    """Create the database file, private to you: with a token the cache holds
+    private repositories' file listings. SQLite gives its -wal and -shm files
+    the same mode. False when it already exists."""
+    try:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        return True
+    except FileExistsError:
+        return False
+
+
+def _ensure_dir() -> None:
+    """The cache folder, readable only by you. A folder made by an older
+    version is tightened too."""
+    CACHE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.chmod(CACHE_DIR, 0o700)  # mkdir's mode is masked by the umask
+    except OSError:
+        pass
+
+
+def _prune(conn: "sqlite3.Connection", limit: int) -> int:
+    try:
+        (total,) = conn.execute("SELECT COALESCE(SUM(size), 0) FROM entries").fetchone()
+        if total <= limit:
+            return 0
+        doomed = []
+        for key, size in conn.execute("SELECT key, size FROM entries ORDER BY used").fetchall():
+            if total <= limit * 3 // 4:
+                break
+            doomed.append((key,))
+            total -= size
+        conn.execute("BEGIN")
+        conn.executemany("DELETE FROM entries WHERE key = ?", doomed)
+        conn.execute("COMMIT")
+        conn.execute("PRAGMA incremental_vacuum").fetchall()  # give the space back
+        return len(doomed)
+    except _Error:
+        try:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+        except _Error:
+            pass
+        return 0
+
+
+def _failed(err: Exception) -> None:
+    """A database error: a busy or full database is a miss; a damaged one is
+    removed and made again, once per run (then entries stay in memory)."""
+    global _conn, _opened, _rebuilt
+    if isinstance(err, sqlite3.OperationalError):
+        return
+    conn, _conn = _conn, None
+    if conn is not None:
+        _close_quietly(conn)
+    if not _rebuilt:
+        _rebuilt = True
+        _remove_database(CACHE_DIR / DB_NAME)
+        _opened = None  # the next lookup makes a new database
+
+
+def _remove_database(path: Path) -> None:
+    for name in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
+        try:
+            name.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _remove_legacy_files() -> int:
+    """Remove the entries older versions kept one file each: done once, when
+    the database is made, and by cache-clear. Only files named the way they
+    named them: the folder can be set to one that holds other files."""
+    count = 0
+    try:
+        with os.scandir(CACHE_DIR) as it:
+            for e in it:
+                if _LEGACY.fullmatch(e.name) and e.is_file(follow_symlinks=False):
+                    try:
+                        os.unlink(e.path)
+                        count += e.name.endswith(".json")
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+    return count
+
+
+def _close_quietly(conn: "sqlite3.Connection") -> None:
+    try:
+        conn.close()
+    except _Error:
+        pass
+
+
+def _close() -> None:
+    """At exit: close the database, so its write-ahead log is folded in."""
+    global _conn
+    if not _lock.acquire(timeout=1):  # a thread still using it at exit: leave it
+        return
+    try:
+        if _conn is not None and _opened is not None and _opened[1] == os.getpid():
+            _close_quietly(_conn)
+        _conn = None
+    finally:
+        _lock.release()
+
+
+atexit.register(_close)

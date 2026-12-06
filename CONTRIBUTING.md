@@ -38,7 +38,9 @@ depshift/           # the package (named depshift internally)
   safe.py           # making untrusted text safe for terminals and Markdown
   http.py           # the one way out to the network (https, public hosts, size caps)
   scanner.py        # where code uses a package (AST)
-  changelog.py      # finding and parsing release notes
+  changelog.py      # finding and fetching release notes (PyPI, GitHub, docs) and combining them
+  release_notes.py  # reading release notes: text in, changes out; no network, no cache
+  cache.py          # the response cache: one SQLite database, entries compressed
   analyzer.py       # release-note changes against usages
   apisurface.py     # downloading both versions and diffing their real API
   precise.py        # API changes against usages, down to arguments
@@ -49,6 +51,8 @@ depshift/           # the package (named depshift internally)
 
 The rule that keeps it tidy: `project.py` and the analysis modules never
 print, and `cli.py` never decides anything a test would want to check.
+`release_notes.py` never fetches or caches: it reads the text it is given,
+so it is tested on fixtures alone.
 Anything printed from text pyupcheck doesn't control (release notes, PyPI
 metadata, your code) goes through `output.esc` or `safe.plain`.
 
@@ -65,7 +69,7 @@ package's notes are misread, add a trimmed excerpt there with a test.
 
 **Release-note parsing.** If `pyupcheck diff` misses changes for a package you
 care about, open an issue with the package and the versions. The fix usually
-lives in `changelog.py`, and a benchmark case in `benchmarks/cases/` keeps it fixed.
+lives in `release_notes.py`, and a benchmark case in `benchmarks/cases/` keeps it fixed.
 
 **API extraction.** Packages that are mostly compiled code, or that build
 their API at import time, extract less cleanly. Improvements belong in `apisurface.py`.

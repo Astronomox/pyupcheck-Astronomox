@@ -308,8 +308,10 @@ def test_cache_is_private(tmp_path, monkeypatch):
     assert cache.cache_get("k") == {"a": 1}
     if os.name == "posix":
         assert (os.stat(tmp_path / "c").st_mode & 0o777) == 0o700
-        (entry,) = (tmp_path / "c").iterdir()
-        assert (os.stat(entry).st_mode & 0o777) == 0o600
+        files = sorted(p.name for p in (tmp_path / "c").iterdir())
+        assert cache.DB_NAME in files  # with its write-ahead log while it is open
+        for name in files:
+            assert (os.stat(tmp_path / "c" / name).st_mode & 0o777) == 0o600, name
 
 
 def test_website_csp_matches_its_script():

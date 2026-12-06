@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 
-from depshift.changelog import ChangeEntry
+from depshift.release_notes import ChangeEntry
 from depshift.scanner import Usage
 
 

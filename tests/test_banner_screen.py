@@ -93,7 +93,8 @@ class Terminal:
 
     def dump(self) -> str:
         try:
-            seen = open(self.report).read()
+            with open(self.report) as f:
+                seen = f.read()
         except OSError:
             seen = "?"
         return "\n".join(self.lines()) + f"\n\nprogram saw: {seen}"
