@@ -344,7 +344,7 @@ It also works where there's no code to diff directly. Type stub packages (`types
 
 - AST-based scanning: imports, from-imports, aliases, attribute chains, calls
 - Argument-level analysis: knows which keyword arguments you pass
-- Follows objects: `s = requests.Session(); s.get(...)`, `with ... as s`, type-annotated parameters, helper functions that return package objects, attributes on `self`, and chained calls
+- Follows objects: `s = requests.Session(); s.get(...)`, `with ... as s`, type-annotated parameters (`Final[X]` and `Optional[X]` too), the project's own factories in any module (`def make_db(): return SQLAlchemy()`), module aliases (`import app.extensions as ext`; `ext.db.Column`), objects that hand out another package's names (Flask-SQLAlchemy's `db.Column` is SQLAlchemy's `Column`), attributes on `self`, and chained calls. Using an object isn't using what made it: after `gmm = GMM()`, that line is reported and `gmm.predict(X)` isn't
 - Respects your version constraints and never reports an unchecked package as safe
 - Real API surface diffing in `--deep` mode
 - Jupyter notebooks (`.ipynb`): code cells are scanned as one module, the way they run, so `import numpy as np` in the first cell is followed into every later one. `%magics`, `!shell` lines and `%%bash`-style cells are skipped. Findings point at the notebook file's line and name the cell, and `migrate --write` rewrites cells in place, leaving outputs and metadata untouched
@@ -361,7 +361,7 @@ It also works where there's no code to diff directly. Type stub packages (`types
 
 ## Accuracy
 
-`benchmarks/` holds 56 real upgrades (107 breaking lines, plus 8 negative controls, and one Jupyter notebook) with known breaking changes (Django 4, Flask 3, NumPy 2, pandas 2, Pydantic 2, SQLAlchemy 2, SciPy 1.14, Pillow 10, marshmallow 4 and more). Four come from checking a real Flask app, where the benchmark's earlier cases had missed false alarms. On the current set, `--deep` (the API diff together with release notes) catches 100% of breaking lines with no false alarms; the API diff alone catches 98.1%, and release notes alone 83.2%, both with no false alarms; `migrate` produces the exact expected rewrite in all 8 rewrite cases. Run it with `make bench`.
+`benchmarks/` holds 56 real upgrades with known breaking changes (Django 4, Flask 3, NumPy 2, pandas 2, Pydantic 2, SQLAlchemy 2, SciPy 1.14, Pillow 10, marshmallow 4 and more): 107 breaking lines, one Jupyter notebook among them, and 9 negative controls with nothing to find (patch releases, APIs that keep working, a deprecation that is not yet a removal). Four come from checking a real Flask app, where the benchmark's earlier cases had missed false alarms. On the current set, `--deep` (the API diff together with release notes) catches 100% of breaking lines with no false alarms; the API diff alone catches 98.1%, and release notes alone 86.9%, both with no false alarms; `migrate` produces the exact expected rewrite in all 8 rewrite cases. Run it with `make bench`.
 
 **Reach.** `benchmarks/coverage.py` runs pyupcheck against the most-downloaded PyPI packages (latest release against the newest one of the previous minor series). On the top 100, deep mode compared the real API of all 97 packages that have two series to compare, and release notes for the upgrade were found for 73% with this session's limited GitHub access. On the top 1,000 with a GitHub token (the monthly *PyPI coverage* workflow), 0.16.0 compared 96.7% in deep mode and found release notes for 82.7%. What deep mode can't compare is almost all compiled-only packages (CUDA libraries), which have no Python API.
 
@@ -495,7 +495,7 @@ What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)):
 | 0.7.0 | 2026-11-20 | `migrate`: verified, mechanical rewrites |
 | 0.6.0 | 2026-11-20 | Accuracy overhaul, accuracy benchmark, lockfiles, object tracking, parallel `check-all`, Trusted Publishing |
 
-Where it stands now: deep mode catches 100% of breaking lines on 56 real upgrades with no false alarms; release notes alone catch 83.2%, also with no false alarms; on a real Flask app it reports 15 breaking lines, all confirmed; `migrate` gets 8 of 8 rewrite cases exactly right; 96.7% of the top 1,000 PyPI packages can be deep-checked. There are 708 tests on Python 3.10 to 3.14, at 90% branch coverage.
+Where it stands now: deep mode catches 100% of breaking lines on 56 real upgrades with no false alarms; release notes alone catch 86.9%, also with no false alarms; on a real Flask app it reports 17 breaking lines and 2 deprecated ones, all confirmed; with `--deep` on the Python Data Science Handbook's notebooks (pandas 0.18 → 3.1, scikit-learn 0.17 → 1.9 and four more) it reports 124 breaking and 2 deprecated findings, down from 817 and 600 in 0.23.3, each checked; `check-all` reads saleor's 4,390 files against all 103 of its dependencies in about a minute; `migrate` gets 8 of 8 rewrite cases exactly right; 96.7% of the top 1,000 PyPI packages can be deep-checked. There are 1,035 tests on Python 3.10 to 3.14, at 91.8% coverage of lines and branches.
 
 ## Roadmap
 
