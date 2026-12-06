@@ -8,9 +8,10 @@ import threading
 import time
 from types import SimpleNamespace
 
+import pytest
 from click.testing import CliRunner
 
-from depshift import cache, cli, project, tui
+from depshift import cache, cli, project
 from depshift import changelog as cl
 from depshift.changelog import ChangeReport
 from depshift.config import Config
@@ -218,17 +219,26 @@ def test_the_cache_drops_least_recently_used_entries_over_its_limit():
 
 # ── what you see ──────────────────────────────────────────────────────────────
 
-def test_the_table_counts_lines_like_the_details(tmp_path, monkeypatch):
+def _checked(tmp_path, monkeypatch):
     (tmp_path / "requirements.txt").write_text("fakepkg==1.0.0\n")
     (tmp_path / "app.py").write_text("import fakepkg\nfakepkg.a(fakepkg.b)\n")
     info = {"info": {"version": "2.0.0"}, "releases": {"1.0.0": [], "2.0.0": []}}
     monkeypatch.setattr(project, "get_pypi_info", lambda package, fresh=False: info)
     report = ChangeReport([], ["changelog"], [], versions_read=["2.0.0"])
     monkeypatch.setattr(project, "collect_changes", lambda *a, **k: report)
-    r = project.run_check("fakepkg", None, str(tmp_path), None, Config())
+    return project.run_check("fakepkg", None, str(tmp_path), None, Config())
+
+
+def test_the_table_counts_lines_like_the_details(tmp_path, monkeypatch):
+    r = _checked(tmp_path, monkeypatch)
     assert r["usage_lines"] == 2 and r["safe_count"] > 2  # the second line uses two names
     assert _code_cell(r, SimpleNamespace(verbose=False)) == "2 lines"
-    assert tui._uses(r) == 2
+
+
+def test_the_ui_counts_lines_too(tmp_path, monkeypatch):
+    pytest.importorskip("textual")  # the UI is an extra
+    from depshift import tui
+    assert tui._uses(_checked(tmp_path, monkeypatch)) == 2
 
 
 def _output(result):
