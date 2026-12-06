@@ -2,13 +2,13 @@
 
 All notable changes to pyupcheck are documented here.
 
-## [Unreleased]
+## [0.27.0] - 2026-12-06
 
 ### Added
-- **Shared index.** Once a day, a workflow on this repository reads the release notes of 100 popular packages (`shared-index/packages.txt`) the way a check does. It publishes what it fetched as the `index` pre-release, one file per package. A check downloads the file of each dependency the index has and verifies it against the SHA-256 in the index's manifest. It then adds the entries to the cache, each dated to when it was fetched, so the results and the freshness rules are the same as if it had fetched them itself. It takes only release-notes entries for the package's own project and repository, and still asks PyPI for version lists. Here, on the 69-dependency project from 0.25.0, a cold `check-all --deep`:
-  - made 184 requests instead of 837, 11 of them to the index (1.1 MB). The 647 requests to GitHub's file host, 636 of them for files that don't exist, weren't needed;
-  - took 9.2 s instead of 14.9 s;
-  - found exactly the same as without the index, and so did the benchmark.
+- **Shared index.** Once a day, a workflow on this repository reads the release notes of 100 popular packages (`shared-index/packages.txt`) the way a check does. It publishes what it fetched as the `index` pre-release, one file per package. A check downloads the file of each dependency the index has and verifies it against the SHA-256 in the index's manifest. It then adds the entries to the cache, each dated to when it was fetched, so the results and the freshness rules are the same as if it had fetched them itself. It takes only release-notes entries for the package's own project and repository, and still asks PyPI for version lists. Here, on the 69-dependency project from 0.25.0, a cold `check-all --deep` against the published index:
+  - made 170 requests instead of 895: 11 to the index (1.7 MB), and none to GitHub's API instead of 30. The 681 requests to GitHub's file host, 667 of them for files that don't exist, weren't needed;
+  - took 11.1 s instead of 15.7 s;
+  - found the same as without the index, and so did the benchmark with an index built the same way. Where GitHub's API can't be reached (as when its 60 requests an hour run out), the index's notes are more complete: sqlalchemy's changes named their exact release (2.1.5), not the series (2.1).
 
   `PYUPCHECK_INDEX=off` (or `--no-cache`) turns it off, and `PYUPCHECK_INDEX` set to an https address reads another index, built with `python -m depshift.shared_index build`. The index's selection and arrangement are licensed CC BY 4.0 by Oriola Abdullahi Adeola. The release notes it copies still belong to their authors.
 
