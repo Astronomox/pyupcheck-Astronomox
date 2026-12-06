@@ -277,6 +277,7 @@ def build(names, out: str, previous: str | None = INDEX_URL, minutes: float = 40
     global _off
     _off = True  # the checks below read the network, not the index they make
     cache._ttl_scale = 0.5  # fetched again at half its life: checks get the other half
+    changelog._NOTHING_THERE = (404, 400)  # a site's 403 to this machine may not be one to people
     deadline = time.monotonic() + minutes * 60
     old = _read_manifest(previous) if previous else {}
     old_items = old.get("packages") or {}

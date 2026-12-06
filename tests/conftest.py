@@ -25,6 +25,7 @@ def _no_network(monkeypatch):
     monkeypatch.setattr(depshift.changelog, "_api_remaining", [None])
     monkeypatch.setattr(depshift.changelog, "_files_memo", {})
     monkeypatch.setattr(depshift.changelog, "_fresh_after", {})
+    monkeypatch.setattr(depshift.changelog, "_NOTHING_THERE", (404, 400, 403))
     monkeypatch.delenv("GH_TOKEN", raising=False)
 
 

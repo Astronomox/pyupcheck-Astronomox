@@ -170,6 +170,47 @@ def test_notes_cached_before_a_release_are_read_again_from_where_they_were(monke
     assert net.count("raw.githubusercontent") == len(cl.CHANGELOG_FILENAMES) + 1
 
 
+def test_a_changelog_found_after_a_name_that_failed_is_not_kept(monkeypatch):
+    """The first name in preference order that exists is the changelog: one
+    found after a name that couldn't be read may not be it."""
+    text = "## 1.0\n" + "- a change\n" * 10
+    net = Net(monkeypatch, {RAW + "CHANGES.rst": R(502), RAW + "CHANGELOG.md": R(200, text)})
+    assert cl.fetch_raw_changelog("o", "r") == text  # for this run
+    assert cache.cache_get("gh-changelog4:o/r") is None and cache.cache_get("gh-changelog-at:o/r") is None
+    net.routes[RAW + "CHANGES.rst"] = R(404)
+    assert cl.fetch_raw_changelog("o", "r") == text
+    assert cache.cache_get("gh-changelog-at:o/r") == "CHANGELOG.md"
+    # a file too short to be a changelog is none, not a failure asked again each run
+    cache.cache_clear()
+    net.routes = {RAW + "CHANGES.rst": R(200, "See the docs.")}
+    assert cl.fetch_raw_changelog("o", "r") is None
+    assert cache.cache_get("gh-changelog4:o/r") == ""
+
+
+def test_a_pointer_whose_changelog_failed_is_not_kept_as_the_changelog(monkeypatch):
+    pointer = "The changelog is in doc/en/changelog.rst, with every release."
+    full = "## 2.0\n" + "- a change\n" * 50
+    net = Net(monkeypatch, {RAW + "CHANGELOG.rst": R(200, pointer), RAW + "doc/en/changelog.rst": R(502)})
+    assert cl.fetch_raw_changelog("o", "r") == pointer  # for this run
+    assert cache.cache_get("gh-changelog4:o/r") is None  # not a week of no notes
+    assert cache.cache_get("gh-changelog-at:o/r") == "CHANGELOG.rst"  # where it is is certain
+    net.routes[RAW + "doc/en/changelog.rst"] = R(200, full)
+    assert cl.fetch_raw_changelog("o", "r") == full
+    assert cache.cache_get("gh-changelog4:o/r") == full
+
+
+def test_a_docs_layout_found_after_a_probe_that_failed_is_not_kept(monkeypatch):
+    """The first layout in preference order that a project has is its
+    layout: one found after a probe that failed may not be."""
+    notes = RAW + "doc/source/release/2.0.0-notes.rst"
+    net = Net(monkeypatch, {notes: R(502), RAW + "docs/changelog.md": R(200, "## 2.0.0\n" + "- a change\n" * 10)})
+    cl.fetch_docs_release_notes("o", "r", ["2.0.0"])
+    assert cache.cache_get("docs-layout7:o/r") is None
+    net.routes[notes] = R(200, "2.0.0\n=====\n" + "- a change\n" * 10)
+    cl.fetch_docs_release_notes("o", "r", ["2.0.0"])
+    assert cache.cache_get("docs-layout7:o/r") == "version|doc/source/release/{v}-notes.rst"
+
+
 def test_a_file_found_once_is_not_downloaded_again(monkeypatch):
     url = RAW + "doc/en/changelog.rst"
     net = Net(monkeypatch, {url: R(200, "y" * 100)})
@@ -206,6 +247,35 @@ def test_only_what_is_read_of_each_release_is_kept(monkeypatch):
     cache.cache_clear()
     assert cl.fetch_github_releases("o", "r") == []
     assert net.count(api) == 3  # a page that isn't a list ends the listing
+
+
+def test_releases_a_later_page_of_which_failed_are_not_cached_as_all_of_them(monkeypatch):
+    api = "https://api.github.com/repos/o/r/releases?per_page=50&page="
+    first = [{"tag_name": f"v1.{i}.0", "name": "", "body": ""} for i in range(50)]
+    net = Net(monkeypatch, {api + "1": R(200, first), api + "2": R(502)})
+    assert len(cl.fetch_github_releases("o", "r")) == 50  # what came, for this run
+    assert cache.cache_get("gh-releases:o/r") is None  # the older releases aren't gone for a week
+    net.routes[api + "2"] = R(200, [])
+    assert len(cl.fetch_github_releases("o", "r")) == 50
+    assert len(cache.cache_get("gh-releases:o/r")) == 50
+    assert net.count(api) == 4  # asked again
+
+
+def test_a_project_without_github_releases_is_not_asked_again_each_run(monkeypatch):
+    api = "https://api.github.com/repos/o/r/releases?per_page=50&page="
+    net = Net(monkeypatch, {api + "1": R(200, [])})
+    assert cl.fetch_github_releases("o", "r") == []
+    assert cl.fetch_github_releases("o", "r") == []
+    assert net.count(api) == 1  # of 60 anonymous requests an hour
+    assert cache.cache_get("gh-releases:o/r") == []
+    cl.note_release("o/r", time.time() + 1)  # until a new release
+    assert cl.fetch_github_releases("o", "r") == []
+    assert net.count(api) == 2
+    # an answer that isn't a listing is no answer
+    cache.cache_clear()
+    net.routes[api + "1"] = R(404)
+    assert cl.fetch_github_releases("o", "r") == []
+    assert cache.cache_get("gh-releases:o/r") is None
 
 
 def test_a_changelog_link_that_redirects_forever_is_remembered(monkeypatch):

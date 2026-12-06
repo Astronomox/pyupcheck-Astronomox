@@ -11,13 +11,18 @@ All notable changes to pyupcheck are documented here.
   - found exactly the same as without the index, and so did the benchmark.
 
   `PYUPCHECK_INDEX=off` (or `--no-cache`) turns it off, and `PYUPCHECK_INDEX` set to an https address reads another index, built with `python -m depshift.shared_index build`. The index's selection and arrangement are licensed CC BY 4.0 by Oriola Abdullahi Adeola. The release notes it copies still belong to their authors.
+
+  The index doesn't publish "no changelog" for a link that refused the machine building it (HTTP 403): sites also refuse machines in datacenters that they let people through to. Your own check still remembers a refusal it gets. A build can also start again from scratch (the workflow's "fresh" option), after a fix to how the index is built.
 - The end of `check-all` says how many packages' release notes were downloaded from the shared index
 
 ### Fixed
 - **The changelog file is read whichever source answers first.** When a project's GitHub releases don't cover an upgrade, the check reads its changelog file. The docs release notes, fetched at the same time, counted toward that coverage if their thread happened to finish first. So one run could skip a changelog file another run read, and reading those versions while the thread was still adding to them could raise an error. Now only the GitHub releases decide. The benchmark's results are identical
+- **A project's GitHub releases are no longer cached incomplete.** When a later page of the list failed (a rate limit or a server error), the pages before it were cached for a week as if they were all the releases, and the older versions' notes went missing. The check still uses them for that run, but caches nothing, and the next run asks again
+- **A changelog file or docs layout found after a request that failed is no longer kept.** The project's changelog is the first file in preference order that exists, and the same goes for its docs layout. When the request for one earlier in the order failed, the one found after it was cached for up to a month as the project's. When a short changelog points to the real one ("The changelog is in doc/en/changelog.rst", as pytest's does) and that file couldn't be read, the pointer was cached for a week as the changelog. The check still uses what it found for that run, but caches nothing that a failure decided. A changelog file of a few characters now counts as none, instead of as a failure asked about again on every run
 
 ### Changed
 - GitHub releases are cached with only what is read of them (tag, title and notes), without their author, assets and links
+- **A project without GitHub releases is no longer asked about on every run.** That it has none is cached until its next release, like the releases of projects that have them. Each such dependency used one of the 60 API requests an hour that GitHub allows without a token, on every run. The shared index now carries this answer too
 
 ## [0.26.0] - 2026-12-06
 
