@@ -472,8 +472,9 @@ def fetch_raw_changelog(owner: str, repo: str, token: str | None = None) -> str 
         except Exception:
             text = None
         if text:
-            text = _follow_pointer(owner, repo, text) or text
-            cache_set(key, text)
+            text, certain = _changelog_in(owner, repo, text)
+            if certain:
+                cache_set(key, text)
             return text
 
     # Public files need no token, and a bad token turns them into 404s, so go
@@ -491,16 +492,18 @@ def fetch_raw_changelog(owner: str, repo: str, token: str | None = None) -> str 
     for headers in attempts:
         # all at once; the first in preference order that exists wins
         results = _parallel(lambda u, h=headers: http_get(u, headers=h, timeout=10, follow_redirects=True), urls)
+        failed = 0  # names before the one found that couldn't be read: one may be the changelog
         for fname, resp in zip(names, results, strict=True):
-            if isinstance(resp, Exception):
-                errors += 1
+            if isinstance(resp, Exception) or resp.status_code not in (200, 404, 400):
+                failed += 1
             elif resp.status_code == 200 and len(resp.text) > 50:
-                text = _follow_pointer(owner, repo, resp.text) or resp.text
-                cache_set(key, text)
-                cache_set(where_key, fname)
+                text, certain = _changelog_in(owner, repo, resp.text)
+                if not failed:
+                    cache_set(where_key, fname)
+                    if certain:
+                        cache_set(key, text)
                 return text
-            elif resp.status_code not in (404, 400):
-                errors += 1
+        errors += failed
     if errors:
         # don't cache: a transient failure must not hide the changelog for days
         raise RuntimeError(f"{errors} changelog fetches failed")
@@ -647,19 +650,34 @@ _POINTER_PATH = re.compile(r"(?:github\.com/[^/\s]+/[^/\s]+/blob/[^/\s]+/|(?<![\
 
 def _follow_pointer(owner: str, repo: str, text: str) -> str | None:
     """A short changelog that only says where the real one is ("The
-    changelog is in doc/en/changelog.rst"): that file, if it's in the repo."""
+    changelog is in doc/en/changelog.rst"): that file, if it's in the repo.
+    Raises when a file it names couldn't be read."""
     if len(text) > 1000:
         return None
+    failed: Exception | None = None
     for path in _POINTER_PATH.findall(text):
         if path.lower().startswith(("readme", "license")):
             continue
         try:
             target = _raw(owner, repo, path)
-        except Exception:
+        except Exception as e:
+            failed = failed or e
             continue
         if target and len(target) > len(text):
             return target
+    if failed is not None:
+        raise failed
     return None
+
+
+def _changelog_in(owner: str, repo: str, text: str) -> tuple[str, bool]:
+    """The changelog a file holds, or the one it points to; and whether
+    that's certain: not when a file it names couldn't be read, as the text
+    may then be only the pointer."""
+    try:
+        return _follow_pointer(owner, repo, text) or text, True
+    except Exception:
+        return text, False
 
 
 _LISTING_MAX_BYTES = 3 * 1024 * 1024  # a bigger tree (a monorepo) is probed instead
@@ -837,14 +855,17 @@ def fetch_docs_release_notes(owner: str, repo: str, versions: list[str],
         candidates += [("series", p, p.format(major=tv.major, minor=tv.minor)) for p in DOCS_SERIES_PATTERNS]
         candidates += [("file", p, p) for p in DOCS_CHANGELOG_FILES]
         found = _parallel(lambda c: _raw(owner, repo, c[2]), candidates)
-        errors = [r for r in found if isinstance(r, Exception)]
+        failed: Exception | None = None  # a probe before the one found: it may have come first
         for (kind, pattern, _path), text in zip(candidates, found, strict=True):
-            if text is not None and not isinstance(text, Exception):
+            if isinstance(text, Exception):
+                failed = failed or text
+            elif text is not None:
                 layout = f"{kind}|{pattern}"
                 break
-        if not layout and errors:
-            raise errors[0]  # a failed probe isn't proof there's no layout: don't cache it
-        cache_set(key, layout)
+        if failed is None:
+            cache_set(key, layout)
+        elif not layout:
+            raise failed  # a failed probe isn't proof there's no layout
     if not layout:
         return None
 

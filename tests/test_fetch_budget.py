@@ -170,6 +170,47 @@ def test_notes_cached_before_a_release_are_read_again_from_where_they_were(monke
     assert net.count("raw.githubusercontent") == len(cl.CHANGELOG_FILENAMES) + 1
 
 
+def test_a_changelog_found_after_a_name_that_failed_is_not_kept(monkeypatch):
+    """The first name in preference order that exists is the changelog: one
+    found after a name that couldn't be read may not be it."""
+    text = "## 1.0\n" + "- a change\n" * 10
+    net = Net(monkeypatch, {RAW + "CHANGES.rst": R(502), RAW + "CHANGELOG.md": R(200, text)})
+    assert cl.fetch_raw_changelog("o", "r") == text  # for this run
+    assert cache.cache_get("gh-changelog4:o/r") is None and cache.cache_get("gh-changelog-at:o/r") is None
+    net.routes[RAW + "CHANGES.rst"] = R(404)
+    assert cl.fetch_raw_changelog("o", "r") == text
+    assert cache.cache_get("gh-changelog-at:o/r") == "CHANGELOG.md"
+    # a file too short to be a changelog is none, not a failure asked again each run
+    cache.cache_clear()
+    net.routes = {RAW + "CHANGES.rst": R(200, "See the docs.")}
+    assert cl.fetch_raw_changelog("o", "r") is None
+    assert cache.cache_get("gh-changelog4:o/r") == ""
+
+
+def test_a_pointer_whose_changelog_failed_is_not_kept_as_the_changelog(monkeypatch):
+    pointer = "The changelog is in doc/en/changelog.rst, with every release."
+    full = "## 2.0\n" + "- a change\n" * 50
+    net = Net(monkeypatch, {RAW + "CHANGELOG.rst": R(200, pointer), RAW + "doc/en/changelog.rst": R(502)})
+    assert cl.fetch_raw_changelog("o", "r") == pointer  # for this run
+    assert cache.cache_get("gh-changelog4:o/r") is None  # not a week of no notes
+    assert cache.cache_get("gh-changelog-at:o/r") == "CHANGELOG.rst"  # where it is is certain
+    net.routes[RAW + "doc/en/changelog.rst"] = R(200, full)
+    assert cl.fetch_raw_changelog("o", "r") == full
+    assert cache.cache_get("gh-changelog4:o/r") == full
+
+
+def test_a_docs_layout_found_after_a_probe_that_failed_is_not_kept(monkeypatch):
+    """The first layout in preference order that a project has is its
+    layout: one found after a probe that failed may not be."""
+    notes = RAW + "doc/source/release/2.0.0-notes.rst"
+    net = Net(monkeypatch, {notes: R(502), RAW + "docs/changelog.md": R(200, "## 2.0.0\n" + "- a change\n" * 10)})
+    cl.fetch_docs_release_notes("o", "r", ["2.0.0"])
+    assert cache.cache_get("docs-layout7:o/r") is None
+    net.routes[notes] = R(200, "2.0.0\n=====\n" + "- a change\n" * 10)
+    cl.fetch_docs_release_notes("o", "r", ["2.0.0"])
+    assert cache.cache_get("docs-layout7:o/r") == "version|doc/source/release/{v}-notes.rst"
+
+
 def test_a_file_found_once_is_not_downloaded_again(monkeypatch):
     url = RAW + "doc/en/changelog.rst"
     net = Net(monkeypatch, {url: R(200, "y" * 100)})
