@@ -1,0 +1,121 @@
+# The packages the shared index reads release notes for, one per line
+# (built daily by .github/workflows/index.yml). Libraries whose upgrades
+# change APIs that code calls; to add one, open a pull request.
+
+# web
+django
+djangorestframework
+flask
+fastapi
+starlette
+uvicorn
+gunicorn
+werkzeug
+jinja2
+markupsafe
+itsdangerous
+click
+aiohttp
+tornado
+websockets
+
+# HTTP
+requests
+urllib3
+httpx
+certifi
+idna
+charset-normalizer
+
+# data models and formats
+pydantic
+pydantic-settings
+marshmallow
+attrs
+orjson
+pyyaml
+jsonschema
+protobuf
+lxml
+beautifulsoup4
+openpyxl
+
+# databases and queues
+sqlalchemy
+alembic
+psycopg2-binary
+psycopg
+redis
+pymongo
+elasticsearch
+celery
+kombu
+anyio
+grpcio
+
+# data science
+numpy
+pandas
+scipy
+matplotlib
+seaborn
+scikit-learn
+statsmodels
+networkx
+sympy
+polars
+pyarrow
+dask
+numba
+xgboost
+lightgbm
+plotly
+pillow
+opencv-python
+scikit-image
+
+# machine learning and AI
+torch
+tensorflow
+keras
+transformers
+huggingface-hub
+jax
+openai
+anthropic
+langchain
+langchain-core
+tiktoken
+
+# cloud
+boto3
+botocore
+google-cloud-storage
+google-api-core
+azure-storage-blob
+azure-identity
+
+# security
+cryptography
+pyjwt
+bcrypt
+paramiko
+pyopenssl
+
+# tools and utilities
+rich
+typer
+tqdm
+pytest
+pytest-asyncio
+pytest-mock
+coverage
+hypothesis
+python-dateutil
+pytz
+arrow
+packaging
+setuptools
+typing-extensions
+sentry-sdk
+python-dotenv

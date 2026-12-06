@@ -195,6 +195,19 @@ def test_a_project_with_the_layout_is_read_for_every_feature_release(monkeypatch
 
 
 
+def test_only_what_is_read_of_each_release_is_kept(monkeypatch):
+    api = "https://api.github.com/repos/o/r/releases?per_page=50&page="
+    big = {"tag_name": "v1.0.0", "name": "1.0.0", "body": "notes", "author": {"login": "x" * 500},
+           "assets": [{"name": "a"}] * 20, "reactions": {}}
+    net = Net(monkeypatch, {api + "1": R(200, [big]), api + "2": R(200, [])})
+    assert cl.fetch_github_releases("o", "r") == [{"tag_name": "v1.0.0", "name": "1.0.0", "body": "notes"}]
+    assert cache.cache_get("gh-releases:o/r") == [{"tag_name": "v1.0.0", "name": "1.0.0", "body": "notes"}]
+    net.routes[api + "1"] = R(200, {"message": "not a list"})
+    cache.cache_clear()
+    assert cl.fetch_github_releases("o", "r") == []
+    assert net.count(api) == 3  # a page that isn't a list ends the listing
+
+
 def test_a_changelog_link_that_redirects_forever_is_remembered(monkeypatch):
     info = {"info": {"project_urls": {"Changelog": "https://docs.example.org/latest/changelog/"}}}
     urls = cl.changelog_link_candidates(info)

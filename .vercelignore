@@ -10,3 +10,4 @@ setup.py
 dist/
 build/
 .pytest_cache/
+shared-index/

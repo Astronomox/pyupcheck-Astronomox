@@ -340,6 +340,18 @@ These findings are marked `verified` in the output because they come from the re
 
 It also works where there's no code to diff directly. Type stub packages (`types-requests`, `pandas-stubs`) are diffed as the module they type. Meta-packages that only pin another package (for example `typer-slim`) use that package's API. Bundled test suites are skipped, so they don't count as API.
 
+## Shared index
+
+Reading one package's release notes takes dozens of requests: GitHub releases, changelog files, docs release notes, migration guides. Without a token, GitHub allows 60 API requests an hour. So once a day, [a workflow on this repository](.github/workflows/index.yml) reads them for 100 popular packages ([shared-index/packages.txt](shared-index/packages.txt)) exactly the way a check does. It publishes what it fetched as the files of the [`index` pre-release](https://github.com/Astronomox/pyupcheck-Astronomox/releases/tag/index), one per package.
+
+A check downloads the file of each dependency the index has, verifies it against the SHA-256 in the index's manifest, and adds its entries to your cache. Each entry is dated to when it was fetched. From there everything works as before. The results are the same, and so are the freshness rules: notes fetched before a newer release came out are fetched again, live. pyupcheck only takes entries for the package's own project and repository, and asks PyPI for its version lists itself.
+
+- `PYUPCHECK_INDEX=off`, or `--no-cache`, turns it off.
+- To read another index, set `PYUPCHECK_INDEX` to its https address. You can build one, for example for your own packages, with `python -m depshift.shared_index build packages.txt out/`, and serve `out/` from anywhere over https.
+- Each download names one dependency, just as fetching that package's notes from GitHub does. Nothing else about your project is sent.
+
+The index's selection and arrangement are licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) by Oriola Abdullahi Adeola. The release notes it copies still belong to their authors and stay under their projects' licences. Open a pull request to add a package, or an issue to have yours left out.
+
 ## Features
 
 - AST-based scanning: imports, from-imports, aliases, attribute chains, calls
@@ -353,6 +365,7 @@ It also works where there's no code to diff directly. Type stub packages (`types
 - Dynamic import detection (`importlib.import_module`, `__import__`) and written-out `getattr(np, "float_")`, which `migrate` rewrites too
 - Changelog sources: GitHub releases (and their Atom feed when the API is rate limited), changelog files in any common name and folder, the changelog link on the PyPI page, per-version release notes in project docs, migration guides, and PyPI descriptions. It understands Keep a Changelog, towncrier, reST and Markdown tables, nested lists, and removals scheduled for a later version ("will be removed in 2.0")
 - Polite with the network: at most 8 requests to a host at a time, a single retry after HTTP 429, and one listing call per repository when a GitHub token is set
+- [Shared index](#shared-index): the release notes of 100 popular packages, fetched once a day for everyone, downloaded as one verified file per package
 - Works for any PyPI package: resolves import names (`pyyaml` -> `yaml`), namespace packages, C extensions, `src/` layouts
 - Parses requirements*.txt, pyproject.toml, Pipfile, setup.cfg, setup.py, environment.yml
 - Response cache in one compressed SQLite database, each kind of data kept as long as it stays true: PyPI's version lists 24 hours, release notes 7 days or until a newer release, where a project keeps its notes 30 days, what a published release contains 90 days. It stays under 300 MB, dropping what was used least recently (`--no-cache` to bypass, `cache-clear` to wipe)
@@ -371,7 +384,7 @@ Changelogs are read from GitHub releases, root CHANGES files, per-version releas
 
 - Changelog parsing relies on maintainers writing structured changelogs
 - Dynamic attribute access is detected when the name is written out (`getattr(np, "float_")`), not when it's computed at run time (`getattr(np, name)`); `getattr` with a default is a compatibility shim and isn't reported
-- GitHub's API allows 60 requests an hour without a token, 5,000 with one. pyupcheck uses `--github-token`, `GITHUB_TOKEN` or `GH_TOKEN` if set, else the GitHub CLI's token when you're signed in (`gh auth login`); set `PYUPCHECK_NO_GH_AUTH=1` to stop that. Without a token it lists a project's files (one request instead of guessing at a dozen names) while more than 25 of the hourly 60 are left, keeps those for release notes, then falls back to the releases feed and raw files. Once rate limited, it waits for GitHub's reset time before asking the API again
+- GitHub's API allows 60 requests an hour without a token, 5,000 with one. pyupcheck uses `--github-token`, `GITHUB_TOKEN` or `GH_TOKEN` if set, else the GitHub CLI's token when you're signed in (`gh auth login`); set `PYUPCHECK_NO_GH_AUTH=1` to stop that. Without a token it lists a project's files (one request instead of guessing at a dozen names) while more than 25 of the hourly 60 are left, keeps those for release notes, then falls back to the releases feed and raw files. Once rate limited, it waits for GitHub's reset time before asking the API again. Dependencies in the [shared index](#shared-index) need none of these requests
 - Packages that ship only compiled code (CUDA libraries, for example) have no Python API for deep mode to compare; they're checked from their release notes
 - `explain` hasn't been tried against the live Claude API yet
 

@@ -174,3 +174,80 @@ def test_a_database_that_fails_during_a_run(tmp_path, monkeypatch):
     assert cache.cache_get("k") is None  # the failing write was dropped
     cache.cache_set("k", 5)
     assert cache.cache_get("k") == 5
+
+
+# ── for the shared index ──────────────────────────────────────────────────────
+
+def test_keys_used_are_recorded(tmp_path, monkeypatch):
+    from depshift import cache
+    monkeypatch.setattr(cache, "CACHE_DIR", tmp_path)
+    keys: set = set()
+    cache.record(keys)
+    cache.cache_set("a", 1)
+    cache.cache_get("b")
+    cache.record(None)
+    cache.cache_get("c")
+    assert keys == {"a", "b"}
+
+
+def test_entries_export_with_their_time_and_merge_by_it(tmp_path, monkeypatch):
+    from depshift import cache
+    monkeypatch.setattr(cache, "CACHE_DIR", tmp_path)
+    clock = [1000.0]
+    monkeypatch.setattr(cache, "_now", lambda: clock[0])
+    cache.cache_set("old", "kept")
+    cache.cache_set("new", "replaced")
+    assert cache.export(["new", "old", "missing", "new"]) == [("new", 1000.0, "replaced"), ("old", 1000.0, "kept")]
+    clock[0] = 5000.0
+    added = cache.merge([("old", 900.0, "older copy"), ("new", 2000.0, {"v": 2}), ("fresh", 1500.0, [1]),
+                         ("bad", 1500.0, object())])
+    assert added == 2
+    assert cache.cache_get("old") == "kept" and cache.cache_get("new") == {"v": 2}
+    # judged by when it was fetched, not when it was added
+    assert cache.cache_get("fresh", ttl=3000) is None and cache.cache_get("fresh", ttl=4000) == [1]
+    assert cache.merge([]) == 0
+
+
+def test_without_sqlite_entries_merge_into_memory(tmp_path, monkeypatch):
+    from depshift import cache
+    monkeypatch.setattr(cache, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(cache, "sqlite3", None)
+    monkeypatch.setattr(cache, "_opened", None)
+    monkeypatch.setattr(cache, "_conn", None)
+    cache.cache_set("k", "here")
+    assert cache.merge([("k", 1.0, "older"), ("j", 1.0, "new")]) == 1
+    assert cache.export(["k", "j"]) == [("j", 1.0, "new"), ("k", cache.export(["k"])[0][1], "here")]
+
+
+def test_the_builder_trusts_entries_for_part_of_their_life(tmp_path, monkeypatch):
+    from depshift import cache
+    monkeypatch.setattr(cache, "CACHE_DIR", tmp_path)
+    clock = [0.0]
+    monkeypatch.setattr(cache, "_now", lambda: clock[0])
+    cache.cache_set("k", "v")
+    clock[0] = 60.0
+    assert cache.cache_get("k", ttl=100) == "v"
+    monkeypatch.setattr(cache, "_ttl_scale", 0.5)
+    assert cache.cache_get("k", ttl=100) is None
+
+
+def test_a_merge_the_database_refuses_says_so(tmp_path, monkeypatch):
+    from depshift import cache
+
+    class Busy:
+        in_transaction = True
+        total_changes = 0
+
+        def execute(self, sql, *a):
+            if sql == "ROLLBACK":
+                raise sqlite3.OperationalError("no transaction")
+            raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(cache, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(cache, "_database", lambda: Busy())
+    assert cache.merge([("k", 1.0, "v")]) == -1
+
+
+def test_a_disabled_cache_merges_nothing(monkeypatch):
+    from depshift import cache
+    monkeypatch.setattr(cache, "_disabled", True)
+    assert cache.merge([("k", 1.0, "v")]) == 0

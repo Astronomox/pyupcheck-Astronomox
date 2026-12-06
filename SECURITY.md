@@ -30,6 +30,7 @@ pyupcheck reads a lot that it doesn't control. Each source, and how it's handled
 | Changelog links on a PyPI page | any package author | Fetched only over `https` on port 443 from a **public** host: never `localhost`, private, link-local (e.g. the cloud metadata service at 169.254.169.254) or internal names. Checked on every redirect too, at most 5 redirects, at most 32 MB per response, counted after decompression. |
 | Release notes (GitHub, docs sites) | project maintainers, or whoever controls those pages | Shown as text only: terminal control sequences (window titles, screen clearing, forged links), bidirectional overrides and, in GitHub Actions, workflow commands are removed. In pull-request comments they can't @-mention people, embed images or HTML, or link anywhere. Feeds with a DTD are refused (no entity-expansion attacks). Parsers stay linear-time on hostile input. |
 | The project being checked | you, or the author of a repository you cloned or a pull request | Code is parsed, never run (`setup.py` included). Lockfile entries must look like real package names and versions. A file too deeply nested to parse is skipped, not fatal. `migrate --write` never writes through a symlink or outside the project, keeps each file's permissions and line endings, and replaces files atomically. Code lines shown in reports can't break out of their formatting. |
+| The shared index (the `index` pre-release of this repository) | this repository's maintainer and its scheduled workflow | Each file must have the size and SHA-256 its manifest gives, so a download cut short or swapped on the way is refused. Only release-notes entries of the package's own project and repository are taken, each of the type it should be and never dated in the future; PyPI's version lists never come from it. Limits of 16 MB per file and 96 MB decompressed. It is data, read like release notes from GitHub: nothing in it is run. `PYUPCHECK_INDEX=off` turns it off. |
 | `review --base` / the Action's `base` input | the workflow author | Must look like a git revision: never something git would read as an option. |
 
 ### Credentials
@@ -41,6 +42,7 @@ pyupcheck reads a lot that it doesn't control. Each source, and how it's handled
 ### What leaves your machine
 
 - Requests to PyPI (`pypi.org`, `files.pythonhosted.org`), GitHub (`api.github.com`, `github.com`, `raw.githubusercontent.com`) and the documentation sites projects link from PyPI, to read metadata and release notes. Your code is **not** sent.
+- The shared index: its manifest, and the file of each dependency it has, from `github.com` (served by `release-assets.githubusercontent.com`). Each file's name says which package it is, as fetching that package's notes from GitHub does.
 - Only `pyupcheck explain`, which you run on purpose, sends a few lines around each breaking usage to the Claude API. `--dry-run` shows exactly what would be sent, and sends nothing.
 
 ### The GitHub Action
@@ -60,4 +62,5 @@ pyupcheck reads a lot that it doesn't control. Each source, and how it's handled
 
 - **Configuration in the checked project.** `[tool.pyupcheck]` in a pull request's `pyproject.toml` (or a `.pyupcheckignore`) can ignore packages or change `fail-on`, like any linter's configuration. Review changes to them like code.
 - **DNS rebinding.** A public host name that resolves to an internal address only after pyupcheck checks it could slip past the address check. The other limits (https only, size limits, nothing executed) still apply.
+- **The shared index's publisher.** The SHA-256 check proves a file is the one the manifest names, not that this repository wasn't compromised: someone who could change it could publish misleading release notes, as someone controlling a project's own GitHub could. Its entries can only describe each package's own notes, and `PYUPCHECK_INDEX=off` reads everything from the projects themselves.
 - **The latest release on PyPI.** pyupcheck tells you what an upgrade changes in your code. It doesn't vet whether a release is malicious: use `pip-audit` or similar for known vulnerabilities, and review new dependencies.

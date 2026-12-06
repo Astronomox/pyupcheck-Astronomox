@@ -19,3 +19,10 @@ def test_the_author_is_named_in_full_everywhere():
     assert re.search(rf"^author: {re.escape(AUTHOR)}$", _read("action.yml"), re.M)
     assert f'authors = [{{name = "{AUTHOR}"}}]' in _read("pyproject.toml")
     assert json.loads(_read("editors/vscode/package.json"))["author"]["name"] == AUTHOR
+
+
+def test_the_shared_index_credits_the_author():
+    from depshift import shared_index
+    assert shared_index.CREDIT == AUTHOR and AUTHOR in shared_index.NOTICE
+    for name in ("README.md", "shared-index/README.md"):
+        assert f"[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) by {AUTHOR}" in _read(name), name
