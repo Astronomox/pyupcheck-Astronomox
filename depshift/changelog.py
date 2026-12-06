@@ -27,6 +27,9 @@ class ChangeEntry:
     # the parent item a nested one was listed under, when that is what says
     # what happened ("The old names are deprecated.")
     context: str | None = None
+    # "`opentelemetry-sdk`: ..." in a changelog several packages share: the
+    # packages the item is tagged for, if any
+    packages: tuple[str, ...] = ()
 
 
 def clip(text: str, limit: int) -> str:
@@ -1595,6 +1598,44 @@ def _kind_of(text: str):
 _CODE_SPAN = re.compile(r"(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)")
 # SQLAlchemy/Mako-style category tags: "**[sql] [usecase]** ..."
 _TAGS = re.compile(r"^\W*?(?:\*\*)?((?:\[[\w ]+\]\s*)+)(?:\*\*)?\s*")
+# "`opentelemetry-sdk`: ...", "**dagster-dbt**: ...", "[dagster-dbt] ...":
+# the package an item is about, in a changelog several packages share. A
+# tag names a distribution (it has a hyphen), so "logs:" or "Fix:" isn't one
+_LEAD_COLON = re.compile(r"^(?:[-*+]\s+)?[^\w`*\[\n]{0,3}([^:\n]{1,120}?):(?:\s|$)")
+_LEAD_BRACKETS = re.compile(r"^(?:[-*+]\s+)?[^\w`*\[\n]{0,3}\[([^\]\n]{1,120})\]\s")
+_DIST_NAME = re.compile(r"(?:`{1,2}|\*\*)?([A-Za-z][\w.]*(?:-[\w.]+)+)(?:`{1,2}|\*\*)?")
+
+
+def _package_tags(text: str) -> tuple[str, ...]:
+    """The distributions a release-note item opens by naming as its
+    subject, normalized ("opentelemetry-sdk"), or () when it doesn't."""
+    m = _LEAD_COLON.match(text) or _LEAD_BRACKETS.match(text)
+    if not m:
+        return ()
+    tags = []
+    for part in re.split(r"\s*(?:,|&|/|\band\b)\s*", m.group(1).strip()):
+        name = _DIST_NAME.fullmatch(part)
+        if not name:
+            return ()  # "Fix: ...", "The `a-b` option: ..."
+        tags.append(_dist_key(name.group(1)))
+    return tuple(tags)
+
+
+def _dist_key(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _for_sibling(entry: "ChangeEntry", package: str) -> bool:
+    """Is this note tagged only for other packages of the family
+    ``package`` belongs to (``opentelemetry-sdk`` when checking
+    ``opentelemetry-api``)? Those are about the other package."""
+    if not entry.packages:
+        return False
+    me = _dist_key(package)
+    family = me.split("-")[0]
+    return all(t != me and t.split("-")[0] == family for t in entry.packages)
+
+
 _BENIGN_TAGS = {"feature", "usecase", "bug", "performance", "typing", "tests", "misc",
                 "documentation", "doc", "docs", "installation", "platform"}
 # "Remove deprecated ``a`` and ``b`` from ``FastAPI``": a and b belong to FastAPI
@@ -1619,6 +1660,7 @@ def _looks_like_code(text: str) -> bool:
 def _classify_item(line: str, section: str | None, version: str) -> list[ChangeEntry]:
     """Turn one release-note item into change entries (one per API it names)."""
     line, _, parent = line.partition(_CTX)
+    packages = _package_tags(line) or (_package_tags(parent) if parent else ())
     # an item of a list its parent introduces. "The following settings have
     # been renamed:" says what each item is. "The ``is_dst`` argument is
     # removed from:" and "Directly constructing the following classes is
@@ -2068,7 +2110,7 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
             confidence=c, exceptions=excepted, replacement=_pick_replacement(api, paired)
             or (_moved_to(home, api) if home and api != "unknown" else None),
             removed_in=scheduled if c != "low" and api.rsplit(".", 1)[-1] in scheduled_apis else None,
-            context=context,
+            context=context, packages=packages,
         ))
     return entries
 
@@ -3270,6 +3312,9 @@ def collect_changes(package: str, current_version: str, target_version: str,
         failed.append(f"version range ({current_version} -> {target_version} not PEP 440)")
         return ChangeReport([], ok, failed)
 
+    # a changelog several packages share (opentelemetry-python): notes
+    # tagged for another of them are about that one
+    all_entries = [e for e in all_entries if not _for_sibling(e, package)]
     all_entries = _promote_swept_deprecations(all_entries, v_current, v_target)
     all_entries = _promote_scheduled_removals(all_entries, v_current, v_target)
     all_entries = _promote_named_removals(all_entries, v_current, v_target)
