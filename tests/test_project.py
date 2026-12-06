@@ -113,6 +113,17 @@ def test_deep_check_adds_verified_findings_once(proj, fake_pypi, monkeypatch):
     # old_api: the changelog already flagged it, so it isn't repeated; kept(): only the diff knows
     assert sorted(by_line) == [2, 3] and len(r["risks"]) == 2
     assert by_line[3]["precise"] and by_line[3]["confidence"] == "high" and r["breaking_count"] == 2
+    # the notes' finding for old_api stays, which says more, and the diff bears it out
+    assert by_line[2]["change_description"] == REMOVED.description and by_line[2]["precise"]
+
+
+def test_notes_findings_the_diff_does_not_confirm_stay_unverified(proj, fake_pypi, monkeypatch):
+    monkeypatch.setattr(project, "collect_changes", notes(REMOVED))
+    monkeypatch.setattr(project, "get_api_changes",
+                        lambda *a: [APIChange("removed_function", f"{PKG}.kept", "removed")])
+    monkeypatch.setattr(project, "get_return_types", lambda *a: {})
+    by_line = {x["line"]: x for x in project.run_check(PKG, "2.0.0", str(proj), None, Config(), deep=True)["risks"]}
+    assert not by_line[2].get("precise") and by_line[3]["precise"]
 
 
 def test_deep_check_shows_a_deprecated_line_that_is_gone_as_breaking(proj, fake_pypi, monkeypatch):

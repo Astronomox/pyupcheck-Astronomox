@@ -300,6 +300,7 @@ def run_check(package: str, target_version: str | None, directory: str,
 
     # deep mode: real API surface diff, argument-level precision
     precise_findings = []
+    confirmed: set[tuple[str, int, str]] = set()  # notes findings the API diff bears out
     if deep:
         try:
             api_changes = get_api_changes(package, current, target_version)
@@ -315,16 +316,19 @@ def run_check(package: str, target_version: str | None, directory: str,
                 returns = {}
             precise = match_precise(usages, api_changes, import_names, returns)
             # a line the notes already say breaks keeps their finding, which
-            # says more. One they only call deprecated is shown breaking: the
-            # API is gone from the target (scikit-learn's notes deprecate
-            # sklearn.cross_validation in 0.18 and never say it went), and
-            # the notes' explanation and replacement go with the finding
+            # says more, marked verified. One they only call deprecated is
+            # shown breaking: the API is gone from the target (scikit-learn's
+            # notes deprecate sklearn.cross_validation in 0.18 and never say
+            # it went), and the notes' explanation and replacement go with it
             noted = {(r.usage.file, r.usage.line, r.usage.attr_chain): r for r in risks}
             existing_keys = set()
             for pr in precise:
                 key = (pr.usage.file, pr.usage.line, pr.usage.attr_chain)
                 note = noted.get(key)
-                if key in existing_keys or (note is not None and note.severity == "breaking"):
+                if note is not None and note.severity == "breaking":
+                    confirmed.add(key)
+                    continue
+                if key in existing_keys:
                     continue
                 existing_keys.add(key)
                 said = note is not None and note.severity == "deprecated"
@@ -350,6 +354,9 @@ def run_check(package: str, target_version: str | None, directory: str,
             "change_version": r.change.version,
             "confidence": getattr(r.change, "confidence", "medium"),
             "replacement": getattr(r.change, "replacement", None),
+            **({"precise": True, "confidence": "high"}
+               if r.severity == "breaking" and (r.usage.file, r.usage.line, r.usage.attr_chain) in confirmed
+               else {}),
         }
         for r in risks
     ]
