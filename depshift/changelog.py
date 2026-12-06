@@ -2,13 +2,16 @@
 
 import os
 import re
+import threading
+import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from functools import lru_cache
 
 import httpx
 
-from depshift.cache import cache_get, cache_set
-from depshift.http import http_get
+from depshift.cache import DEFAULT_TTL, IMMUTABLE_TTL, LOCATION_TTL, NOTES_TTL, cache_get, cache_set
+from depshift.http import TooLarge, http_get
 
 
 @dataclass
@@ -46,33 +49,157 @@ GITHUB_RELEASES_API = "https://api.github.com/repos/{owner}/{repo}/releases"
 GITHUB_TAGS_API = "https://api.github.com/repos/{owner}/{repo}/tags"
 
 
+PYPI_RELEASES_FEED = "https://pypi.org/rss/project/{package}/releases.xml"
+
+# What is kept of PyPI's metadata. A project's document lists every file of
+# every release (13 MB for pydantic-core); pyupcheck reads its links and each
+# release's date and yanked state, a few KB.
+_PROJECT_INFO = ("name", "version", "project_urls", "home_page", "summary", "requires_python")
+_VERSION_INFO = ("name", "version", "description", "description_content_type", "project_urls",
+                 "home_page", "summary", "requires_dist", "requires_python", "yanked", "yanked_reason")
+_FILE_KEYS = ("filename", "url", "size", "packagetype", "yanked", "upload_time", "requires_python",
+              "digests")
+
+
+def _fetch_json(url: str) -> dict:
+    resp = http_get(url, timeout=15, follow_redirects=True)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def slim_project(data: dict) -> dict:
+    """PyPI's project document reduced to what pyupcheck reads: its links,
+    and per release one entry giving the release's upload time (its first
+    file's) and whether it is yanked (all its files are)."""
+    info = data.get("info") or {}
+    releases: dict[str, list] = {}
+    for ver, files in (data.get("releases") or {}).items():
+        files = files or []
+        times = [f["upload_time"] for f in files if f.get("upload_time")]
+        releases[ver] = ([{"upload_time": min(times) if times else "",
+                           "yanked": all(f.get("yanked") for f in files)}] if files else [])
+    return {"info": {k: info[k] for k in _PROJECT_INFO if k in info}, "releases": releases}
+
+
+def _slim_version(data: dict) -> dict:
+    info = data.get("info") or {}
+    return {"info": {k: info[k] for k in _VERSION_INFO if k in info},
+            "urls": [{k: f[k] for k in _FILE_KEYS if k in f} for f in data.get("urls") or []]}
+
+
+def fetch_project_json(package: str) -> dict:
+    """PyPI's full project document, not cached: every file of every release."""
+    return _fetch_json(PYPI_API.format(package=package))
+
+
 def get_pypi_info(package: str, fresh: bool = False) -> dict:
-    """Fetch full package info from PyPI (cached; ``fresh`` asks PyPI again
+    """A project's PyPI metadata, slimmed (cached; ``fresh`` asks PyPI again
     and refreshes the cache, for spotting new releases)."""
-    key = f"pypi:{package}"
+    key = f"pypi2:{package}"
     cached = None if fresh else cache_get(key)
     if cached is not None:
         return cached
-    url = PYPI_API.format(package=package)
-    resp = http_get(url, timeout=15, follow_redirects=True)
-    resp.raise_for_status()
-    data = resp.json()
+    data = slim_project(fetch_project_json(package))
     cache_set(key, data)
     return data
 
 
-def get_pypi_version_info(package: str, version: str) -> dict:
-    """Fetch info for a specific version (cached)."""
-    key = f"pypi:{package}:{version}"
-    cached = cache_get(key)
+def get_pypi_version_info(package: str, version: str, ttl: int = IMMUTABLE_TTL) -> dict:
+    """One release's metadata and files (cached: a published release doesn't
+    change, but it can be yanked, so pass a shorter ``ttl`` to check that)."""
+    key = f"pypi2:{package}:{version}"
+    cached = cache_get(key, ttl)
     if cached is not None:
         return cached
-    url = PYPI_VERSION_API.format(package=package, version=version)
-    resp = http_get(url, timeout=15, follow_redirects=True)
-    resp.raise_for_status()
-    data = resp.json()
+    data = _slim_version(_fetch_json(PYPI_VERSION_API.format(package=package, version=version)))
     cache_set(key, data)
     return data
+
+
+def recent_versions(package: str) -> list[str] | None:
+    """The versions of a project's newest releases, newest first: at most
+    40, yanked ones included. From PyPI's releases feed, a few KB where the
+    project document can be megabytes. None when the feed can't be read."""
+    key = f"pypi-feed:{package}"
+    cached = cache_get(key)
+    if cached is not None:
+        return cached or None
+    try:
+        resp = http_get(PYPI_RELEASES_FEED.format(package=package), timeout=15, follow_redirects=True)
+    except Exception:
+        return None
+    if resp.status_code != 200:
+        return None
+    versions = feed_versions(resp.text)
+    cache_set(key, versions)
+    return versions or None
+
+
+def feed_versions(xml_text: str) -> list[str]:
+    """The item titles (the versions) of a PyPI releases feed."""
+    # a document with a DTD is refused below, before parsing: no entity expansion
+    import xml.etree.ElementTree as ET  # nosec B405
+    if not xml_text or re.search(r"<!(?:DOCTYPE|ENTITY)", xml_text, re.IGNORECASE):
+        return []
+    try:
+        root = ET.fromstring(xml_text)  # nosec B314
+    except ET.ParseError:
+        return []
+    return [t for t in ((item.findtext("title") or "").strip() for item in root.iter("item")) if t]
+
+
+def release_time(pypi_info: dict, version: str) -> float | None:
+    """When ``version`` came out (its first file's upload), as a timestamp."""
+    releases = pypi_info.get("releases") or {}
+    files = releases.get(version)
+    if files is None:
+        from packaging.version import InvalidVersion, Version
+        try:
+            want = Version(version)
+            files = next((f for v, f in releases.items() if _version_or_none(v) == want), None)
+        except InvalidVersion:
+            files = None
+    times = [f["upload_time"] for f in files or [] if f.get("upload_time")]
+    if not times:
+        return None
+    try:
+        t = datetime.fromisoformat(min(times).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def _version_or_none(v: str):
+    from packaging.version import InvalidVersion, Version
+    try:
+        return Version(v)
+    except InvalidVersion:
+        return None
+
+
+# A cached copy of a project's notes made before its latest release can't
+# describe that release. collect_changes records when the target version
+# came out, per repository and per package, and the notes caches are read
+# with that as ``since``. Notes are often written or edited in the hours
+# after a release, so a copy from that window is refreshed once it is over.
+RELEASE_GRACE = 6 * 3600
+_fresh_after: dict[str, float] = {}
+_fresh_lock = threading.Lock()
+
+
+def note_release(scope: str, released: float | None) -> None:
+    """Cached notes for ``scope`` ("owner/repo" or "pkg:name") written
+    before ``released`` (plus the grace period, once it has passed) are stale."""
+    if released is None:
+        return
+    floor = released + RELEASE_GRACE if time.time() >= released + RELEASE_GRACE else released
+    with _fresh_lock:
+        if floor > _fresh_after.get(scope, 0.0):
+            _fresh_after[scope] = floor
+
+
+def _since(scope: str) -> float | None:
+    return _fresh_after.get(scope)
 
 
 def get_available_versions(package: str) -> list[str]:
@@ -174,9 +301,49 @@ def github_token_for(explicit: str | None) -> str | None:
     return explicit or os.environ.get("GH_TOKEN") or gh_cli_token()
 
 
-# set once anonymous API requests are rate limited: for the rest of the run
-# the releases feed is read instead of spending requests on 403s
+# When anonymous API requests are rate limited: the time GitHub says the
+# limit resets. Until then the releases feed is read instead of spending
+# requests on 403s.
 _api_exhausted: list = []
+# anonymous API requests left this hour, as GitHub last reported
+_api_remaining: list = [None]
+_API_RESERVE = 25  # kept for release notes: a repository listing only saves probes
+
+
+def _exhausted() -> bool:
+    return bool(_api_exhausted) and time.time() < _api_exhausted[-1]
+
+
+def _track_api(resp, anonymous: bool) -> None:
+    """Note what an anonymous API response says about the hourly budget."""
+    if not anonymous:
+        return
+    headers = getattr(resp, "headers", None) or {}
+    left = headers.get("x-ratelimit-remaining")
+    if left is not None and str(left).isdigit():
+        _api_remaining[0] = int(left)
+    if resp.status_code in (403, 429):
+        reset = headers.get("x-ratelimit-reset")
+        _api_exhausted.append(int(reset) if reset is not None and str(reset).isdigit()
+                              else time.time() + 3600)
+
+
+def _can_spend_anonymous() -> bool:
+    left = _api_remaining[0]
+    return not _exhausted() and (left is None or left > _API_RESERVE)
+
+
+def _releases_feed_cached(owner: str, repo: str) -> list[dict]:
+    """The releases feed (the latest releases only), cached for a day under
+    its own key, so the API's full list replaces it once the limit resets."""
+    key = f"gh-feed:{owner}/{repo}"
+    cached = cache_get(key, DEFAULT_TTL, since=_since(f"{owner}/{repo}"))
+    if cached is not None:
+        return cached
+    feed = fetch_releases_feed(owner, repo)
+    if feed:
+        cache_set(key, feed)
+    return feed
 
 
 def fetch_github_releases(owner: str, repo: str, token: str | None = None) -> list[dict]:
@@ -184,17 +351,16 @@ def fetch_github_releases(owner: str, repo: str, token: str | None = None) -> li
     if not valid_repo(owner, repo):
         return []
     key = f"gh-releases:{owner}/{repo}"
-    cached = cache_get(key)
+    cached = cache_get(key, NOTES_TTL, since=_since(f"{owner}/{repo}"))
     if cached is not None:
         return cached
 
     headers = {"Accept": "application/vnd.github+json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    elif _api_exhausted:
-        feed = fetch_releases_feed(owner, repo)
+    elif _exhausted():
+        feed = _releases_feed_cached(owner, repo)
         if feed:
-            cache_set(key, feed)
             return feed
         raise RuntimeError("HTTP 403: GitHub API rate limit reached")
 
@@ -207,16 +373,14 @@ def fetch_github_releases(owner: str, repo: str, token: str | None = None) -> li
             # an expired/invalid token must not block a public repo: retry anonymously
             headers.pop("Authorization")
             resp = http_get(url, headers=headers, timeout=15, follow_redirects=True)
+        _track_api(resp, anonymous="Authorization" not in headers)
         if resp.status_code != 200:
-            if resp.status_code in (403, 429) and "Authorization" not in headers:
-                _api_exhausted.append(True)
             if page == 1 and resp.status_code in (401, 403, 429):
                 # rate limited: the releases feed isn't, though it only has
                 # the latest releases. If that fails too, say so rather than
                 # "no breaking changes"
-                feed = fetch_releases_feed(owner, repo)
+                feed = _releases_feed_cached(owner, repo)
                 if feed:
-                    cache_set(key, feed)
                     return feed
                 resp.raise_for_status()
             break
@@ -2662,13 +2826,29 @@ def _parallel(fn, items: list) -> list:
 
 
 def fetch_raw_changelog(owner: str, repo: str, token: str | None = None) -> str | None:
-    """Try to fetch the raw changelog file from GitHub (cached)."""
+    """Try to fetch the raw changelog file from GitHub (cached). Which file
+    it is, or that there is none, is remembered longer than its text: a
+    refresh then asks for that one file instead of probing every name."""
     if not valid_repo(owner, repo):
         return None
-    key = f"gh-changelog4:{owner}/{repo}"
-    cached = cache_get(key)
+    scope = f"{owner}/{repo}"
+    key = f"gh-changelog4:{scope}"
+    cached = cache_get(key, NOTES_TTL, since=_since(scope))
     if cached is not None:
         return cached or None
+    where_key = f"gh-changelog-at:{scope}"
+    where = cache_get(where_key, LOCATION_TTL)
+    if where == "" and cache_get(where_key, NOTES_TTL) == "":
+        return None  # none at the root, checked this week
+    if where:
+        try:
+            text = _raw(owner, repo, where)
+        except Exception:
+            text = None
+        if text:
+            text = _follow_pointer(owner, repo, text) or text
+            cache_set(key, text)
+            return text
 
     # Public files need no token, and a bad token turns them into 404s, so go
     # anonymous first and only use the token as a fallback (private repos).
@@ -2685,19 +2865,21 @@ def fetch_raw_changelog(owner: str, repo: str, token: str | None = None) -> str 
     for headers in attempts:
         # all at once; the first in preference order that exists wins
         results = _parallel(lambda u, h=headers: http_get(u, headers=h, timeout=10, follow_redirects=True), urls)
-        for resp in results:
+        for fname, resp in zip(names, results, strict=True):
             if isinstance(resp, Exception):
                 errors += 1
             elif resp.status_code == 200 and len(resp.text) > 50:
                 text = _follow_pointer(owner, repo, resp.text) or resp.text
                 cache_set(key, text)
+                cache_set(where_key, fname)
                 return text
             elif resp.status_code not in (404, 400):
                 errors += 1
     if errors:
-        # don't cache: a transient failure must not hide the changelog for 24h
+        # don't cache: a transient failure must not hide the changelog for days
         raise RuntimeError(f"{errors} changelog fetches failed")
     cache_set(key, "")
+    cache_set(where_key, "")
     return None
 
 
@@ -2794,7 +2976,7 @@ def changelog_link_candidates(pypi_info: dict) -> list[str]:
 def fetch_linked_changelog(package: str, pypi_info: dict) -> str | None:
     """The changelog the project links from PyPI, as text (cached)."""
     key = f"linked-changelog2:{package}"
-    cached = cache_get(key)
+    cached = cache_get(key, NOTES_TTL, since=_since(f"pkg:{package}"))
     if cached is not None:
         return cached or None
     errors = 0
@@ -2846,27 +3028,65 @@ def _follow_pointer(owner: str, repo: str, text: str) -> str | None:
     return None
 
 
+_LISTING_MAX_BYTES = 3 * 1024 * 1024  # a bigger tree (a monorepo) is probed instead
+_MEMO_SECONDS = 600
+_files_memo: dict[str, tuple[float, set | None]] = {}
+_files_locks: dict[str, threading.Lock] = {}
+_files_guard = threading.Lock()
+
+
 def repo_files(owner: str, repo: str) -> set | None:
     """The repository's changelog-like files (paths that look like release
-    notes), from one GitHub API call, when a token allows it (cached). None
-    when unknown: callers then probe for each candidate."""
-    if not _github_token or not valid_repo(owner, repo):
+    notes), from one GitHub API call (cached). None when unknown: callers
+    then probe for each candidate.
+
+    Without a token the call comes out of GitHub's 60 anonymous requests an
+    hour, so it is made only while enough are left for release notes. One
+    thread asks per repository, and the answer, a refusal included, is kept
+    for the run: each probe of a lookup used to ask again, hundreds of
+    requests GitHub then refused."""
+    if not valid_repo(owner, repo):
         return None
-    key = f"gh-files:{owner}/{repo}"
-    cached = cache_get(key)
+    scope = f"{owner}/{repo}"
+    with _files_guard:
+        lock = _files_locks.setdefault(scope, threading.Lock())
+    with lock:
+        hit = _files_memo.get(scope)
+        if hit is not None and time.monotonic() - hit[0] < _MEMO_SECONDS:
+            return hit[1]
+        files = _list_repo_files(owner, repo)
+        _files_memo[scope] = (time.monotonic(), files)
+        return files
+
+
+def _list_repo_files(owner: str, repo: str) -> set | None:
+    scope = f"{owner}/{repo}"
+    big_key = f"gh-files-big:{scope}"
+    if cache_get(big_key, LOCATION_TTL):
+        return None  # too big to list: probe instead
+    key = f"gh-files:{scope}"
+    cached = cache_get(key, NOTES_TTL, since=_since(scope))
     if cached is not None:
         return set(cached) if isinstance(cached, list) else None
+    headers = {"Accept": "application/vnd.github+json"}
+    if _github_token:
+        headers["Authorization"] = f"Bearer {_github_token}"
+    elif not _can_spend_anonymous():
+        return None
     try:
-        resp = http_get(f"https://api.github.com/repos/{owner}/{repo}/git/trees/HEAD?recursive=1",
-                        headers={"Accept": "application/vnd.github+json",
-                                 "Authorization": f"Bearer {_github_token}"}, timeout=20)
+        resp = http_get(f"https://api.github.com/repos/{scope}/git/trees/HEAD?recursive=1",
+                        max_bytes=_LISTING_MAX_BYTES, headers=headers, timeout=20)
+    except TooLarge:
+        cache_set(big_key, True)
+        return None
     except Exception:
         return None
+    _track_api(resp, anonymous="Authorization" not in headers)
     if resp.status_code != 200:
         return None
     data = resp.json()
     if data.get("truncated"):
-        cache_set(key, "truncated")  # too big to list: probe instead
+        cache_set(big_key, True)
         return None
     files = sorted(t["path"] for t in data.get("tree", [])
                    if t.get("type") == "blob" and _LISTED.search(t.get("path", "")))
@@ -2882,9 +3102,19 @@ def _raw(owner: str, repo: str, path: str, branch: str = DEFAULT_BRANCH) -> str 
     listed = repo_files(owner, repo)
     if listed is not None and _LISTED.search(path) and path not in listed:
         return None  # the listing says it isn't there: no request
+    # a file found once is read from the cache after that: following a
+    # pointer, finding the docs layout and reading it each fetched pytest's
+    # half-megabyte changelog again
+    key = f"gh-raw:{owner}/{repo}/{path}" if branch == DEFAULT_BRANCH else None
+    if key:
+        known = cache_get(key, NOTES_TTL, since=_since(f"{owner}/{repo}"))
+        if known:
+            return known
     url = f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{path}"
     resp = http_get(url, timeout=10, follow_redirects=True)
     if resp.status_code == 200 and len(resp.text) > 50:
+        if key:
+            cache_set(key, resp.text)
         return resp.text
     if resp.status_code in (404, 400):
         return None
@@ -2959,7 +3189,9 @@ def fetch_docs_release_notes(owner: str, repo: str, versions: list[str],
     if not versions:
         return None
     key = f"docs-layout7:{owner}/{repo}"
-    layout = cache_get(key)
+    layout = cache_get(key, LOCATION_TTL)
+    if layout == "":
+        layout = cache_get(key, NOTES_TTL)  # "none" is looked at again weekly
     probe = _three_part(versions[-1])
     if layout is None:
         layout = ""
@@ -3035,22 +3267,31 @@ def fetch_migration_guides(owner: str, repo: str, current: str, target: str,
         return []
     entries: list[ChangeEntry] = []
     series = sorted({(Version(v).major, Version(v).minor) for v in versions})
-    wanted = [p.format(major=ma, minor=mi) for ma, mi in series for p in MIGRATION_SERIES]
-    wanted += [p.format(v=_three_part(v)) for v in versions[-20:] for p, _k in MIGRATION_PER_VERSION]
-    if tgt.major > cur.major:
-        wanted += MIGRATION_MAJOR
-    get = _prefetch(owner, repo, wanted)
-    for major, minor in series:
-        for pattern in MIGRATION_SERIES:
-            text = get(pattern.format(major=major, minor=minor))
-            if text:
-                entries.extend(parse_changelog_text(text, f"{major}.{minor}.0"))
-    for v in versions[-20:]:
-        for pattern, kind in MIGRATION_PER_VERSION:
-            text = get(pattern.format(v=_three_part(v)))
-            if text:
-                entries.extend(parse_changelog_text(text, v, default_section=kind))
-    if tgt.major > cur.major:
+    # Each of these layouts is one project's. Look for it cheaply before
+    # probing it once per release in the upgrade: that was 40 requests for
+    # a fastapi upgrade that can't have any of these files.
+    plan: list[tuple[str, str, str | None]] = []  # path, release it's dated to, section
+    numpy_guide, sqlalchemy_guide = MIGRATION_SERIES
+    plan += [(numpy_guide.format(major=ma, minor=mi), f"{ma}.{mi}.0", None)
+             for ma, mi in series if mi == 0]  # NumPy: one per major release
+    if series and _exists(owner, repo, f"doc/build/changelog/changelog_{tgt.major}{tgt.minor}.rst"):
+        # SQLAlchemy: one per series, next to that series' changelog
+        plan += [(sqlalchemy_guide.format(major=ma, minor=mi), f"{ma}.{mi}.0", None) for ma, mi in series]
+    # Matplotlib: a folder per feature release; the newest one says whether
+    # the project has them
+    minors = [v for v in versions[-20:] if Version(v).micro == 0]
+    if len(minors) > 1 and not any(_exists(owner, repo, p.format(v=_three_part(minors[-1])))
+                                   for p, _k in MIGRATION_PER_VERSION):
+        minors = []
+    plan += [(p.format(v=_three_part(v)), v, kind) for v in minors for p, kind in MIGRATION_PER_VERSION]
+    major_guides = MIGRATION_MAJOR if tgt.major > cur.major else []
+    get = _prefetch(owner, repo, [p for p, _v, _k in plan] + major_guides)
+    for path, ver, kind in plan:
+        text = get(path)
+        if text:
+            entries.extend(parse_changelog_text(text, ver, default_section=kind) if kind
+                           else parse_changelog_text(text, ver))
+    if major_guides:
         # an unversioned guide describes the major jump ("Pydantic V1 -> V2")
         first_of_major = next((v for v in versions if Version(v).major == tgt.major), f"{tgt.major}.0.0")
         for path in MIGRATION_MAJOR:
@@ -3080,12 +3321,20 @@ def _prefetch(owner: str, repo: str, paths: list[str]):
 
 def _cached_raw(owner: str, repo: str, path: str) -> str | None:
     key = f"gh-raw:{owner}/{repo}/{path}"
-    cached = cache_get(key)
+    cached = cache_get(key, NOTES_TTL, since=_since(f"{owner}/{repo}"))
     if cached is not None:
         return cached or None
     text = _raw(owner, repo, path)
     cache_set(key, text or "")
     return text
+
+
+def _exists(owner: str, repo: str, path: str) -> bool:
+    """Is this file in the repository? (Its text is cached for the lookup.)"""
+    try:
+        return _cached_raw(owner, repo, path) is not None
+    except Exception:
+        return False
 
 
 class _Shift:
@@ -3220,6 +3469,11 @@ def collect_changes(package: str, current_version: str, target_version: str,
         return ChangeReport([], [], [f"PyPI metadata ({_short_err(e)})"])
 
     repo_info = extract_github_repo(pypi_info)
+    # notes cached before the target came out can't describe it
+    released = release_time(pypi_info, target_version)
+    note_release(f"pkg:{package}", released)
+    if repo_info:
+        note_release(f"{repo_info[0]}/{repo_info[1]}", released)
     in_range = _versions_between(pypi_info, current_version, target_version)
     # the sources don't depend on each other: fetch them together, then
     # combine them in a fixed order

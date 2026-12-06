@@ -8,7 +8,14 @@ from datetime import datetime
 
 from depshift.analyzer import analyze
 from depshift.apisurface import get_api_changes, get_return_types
-from depshift.changelog import collect_changes, get_current_version, get_pypi_info
+from depshift.cache import DEFAULT_TTL
+from depshift.changelog import (
+    collect_changes,
+    get_current_version,
+    get_pypi_info,
+    get_pypi_version_info,
+    recent_versions,
+)
 from depshift.deps import discover_dependencies, normalize_name
 from depshift.lockfiles import locked_version, locked_versions
 from depshift.names import import_names_for
@@ -85,6 +92,53 @@ def latest_allowed_version(package: str, spec: str | None = None, fresh: bool = 
         if best is None or v > best:
             best = v
     return str(best) if best is not None else None
+
+
+def _bounded_above(spec: str) -> bool:
+    """Does the constraint cap the version (<, <=, ~=, ==x.*)? Then the
+    answer may be an older line than the newest releases."""
+    from packaging.specifiers import InvalidSpecifier, SpecifierSet
+    try:
+        return any(s.operator in ("<", "<=", "~=", "==", "===") for s in SpecifierSet(spec))
+    except InvalidSpecifier:
+        return True
+
+
+def quick_latest_version(package: str, spec: str | None = None) -> str | None:
+    """:func:`latest_allowed_version` without PyPI's full metadata, for a
+    package whose notes aren't needed (your code doesn't import it): the
+    newest final release in PyPI's releases feed that the constraint allows
+    and that isn't yanked. Two small requests where the full metadata can be
+    megabytes. None when the feed can't settle it; the caller then asks for
+    the full metadata."""
+    from packaging.specifiers import InvalidSpecifier, SpecifierSet
+    from packaging.version import InvalidVersion, Version
+    if spec and _bounded_above(spec):
+        return None  # the feed only has the newest releases
+    recent = recent_versions(package)
+    if not recent:
+        return None
+    try:
+        spec_set = SpecifierSet(spec or "")
+    except InvalidSpecifier:
+        spec_set = SpecifierSet("")
+    finals = []
+    for raw in recent:
+        try:
+            v = Version(raw)
+        except InvalidVersion:
+            continue
+        if v.is_prerelease or v.is_devrelease or (spec_set and v not in spec_set):
+            continue
+        finals.append((v, raw))
+    for v, raw in sorted(finals, reverse=True)[:3]:
+        try:
+            info = get_pypi_version_info(package, raw, ttl=DEFAULT_TTL).get("info") or {}
+        except Exception:
+            return None
+        if not info.get("yanked"):
+            return str(v)
+    return None
 
 
 def specifier_of(raw: str) -> str | None:
@@ -238,12 +292,20 @@ def run_check(package: str, target_version: str | None, directory: str,
     The result dict is what reports are made from. None means the package
     isn't on PyPI (or PyPI couldn't be reached)."""
     installed, current_source = baseline_version(package, directory, pinned, spec, locked)
+    import_names = import_names_for(package)
+    usages = None
 
     if not target_version:
+        # an exact pin says where you are, not where you may go
+        range_spec = None if is_exact_pin(spec) else spec
+        if installed:
+            usages = scan_directory(directory, import_names, exclude_dirs=cfg.exclude_dirs)
         try:
-            # an exact pin says where you are, not where you may go
-            range_spec = None if is_exact_pin(spec) else spec
-            target_version = latest_allowed_version(package, range_spec) or get_current_version(package)
+            # notes are read only for packages your code imports: for the
+            # rest, the latest version is all there is to know
+            quick = None if usages else quick_latest_version(package, range_spec)
+            target_version = quick or latest_allowed_version(package, range_spec) \
+                or get_current_version(package)
         except Exception:
             return None
 
@@ -268,8 +330,8 @@ def run_check(package: str, target_version: str | None, directory: str,
         }
 
     current = installed
-    import_names = import_names_for(package)
-    usages = scan_directory(directory, import_names, exclude_dirs=cfg.exclude_dirs)
+    if usages is None:
+        usages = scan_directory(directory, import_names, exclude_dirs=cfg.exclude_dirs)
     if not usages:
         return {
             "package": package, "current_version": current,
@@ -369,6 +431,8 @@ def run_check(package: str, target_version: str | None, directory: str,
         "target_version": target_version,
         "risks": all_risks,
         "safe_count": len(safe),
+        # distinct lines, as the details count them: a line can use several names
+        "usage_lines": len({(u.file, u.line) for u in usages}),
         "breaking_count": sum(1 for r in all_risks if r["severity"] == "breaking"),
         "deprecated_count": sum(1 for r in all_risks if r["severity"] == "deprecated"),
         "deep": deep,
@@ -713,9 +777,10 @@ def outdated_status(dep, locks: dict, directory: str, cfg, github_token: str | N
     lock = locks.get(dep.name)
     spec = specifier_of(dep.raw)
     current, _ = baseline_version(dep.name, directory, dep.pinned_version, spec, lock.version if lock else None)
+    range_spec = None if is_exact_pin(spec) else spec
     try:
-        latest = latest_allowed_version(dep.name, None if is_exact_pin(spec) else spec) \
-            or get_current_version(dep.name)
+        latest = (None if safe else quick_latest_version(dep.name, range_spec)) \
+            or latest_allowed_version(dep.name, range_spec) or get_current_version(dep.name)
     except Exception:
         return None
     row: dict = {"name": dep.name, "current": current, "latest": latest}

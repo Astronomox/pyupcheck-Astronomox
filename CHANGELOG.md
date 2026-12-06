@@ -2,6 +2,34 @@
 
 All notable changes to pyupcheck are documented here.
 
+## [0.25.0] - 2026-12-06
+
+`check-all --deep` took 238.5 s on a user's project with 69 pinned dependencies. Profiled from an empty cache on a project with the same 69 pins, 10 of them imported, most of its requests weren't needed:
+- 654 were the same refused request for a project's file listing, asked again before each guess at where its notes are
+- 831 were guesses at changelog and migration-guide files that didn't exist
+- 59 downloaded the full PyPI metadata of packages the code doesn't import, 39.1 MB of JSON, for one version number each
+
+On the same project, here: 898 requests instead of 1,646, 11.2 MB downloaded instead of 18.1 MB, a 14 MB cache instead of 60 MB, and 16.6 s instead of 25.5 s. GitHub's API refuses to list other projects' files here, so 666 guesses remain; where it answers, one listing per project takes their place. Accuracy is unchanged: the benchmark still finds 86.9% of breaks from release notes alone, 98.1% with `--deep` and all of them with both, with no false alarms, and `migrate` still rewrites all 8 cases exactly.
+
+### Fixed
+- **A refused listing is asked for once.** When GitHub refused to list a project's files (no token, rate limited, or a repository too big to list), every guess at a file asked again. A refusal is now remembered for 10 minutes, a tree too big to list (over 3 MB) isn't asked for again for 30 days, and parallel lookups of one project share one request
+- **Without a token, a project's files are listed** while more than 25 of GitHub's 60 hourly requests are left (those are kept for release notes), instead of guessing at every common changelog name. Once rate limited, pyupcheck asks the API again after GitHub's reset time; before, it stopped for the rest of the run, which for `watch` meant until it was restarted
+- **Packages your code doesn't import cost about two small requests** instead of their full PyPI metadata: the newest version comes from PyPI's release feed, and the newest candidates are checked for being yanked. On the project above that's 2.5 MB of JSON instead of 39.1 MB. A requirement with an upper bound (`<3`, `~=2.1`, `==2.*`), or a feed that can't be read, still uses the full list
+- **Notes cached before a release are read again.** Release notes and listings are now kept 7 days instead of 24 hours, but a copy saved before the version being checked was uploaded, or in the 6 hours after while notes are still being published, is read again, from the file it was found in rather than by guessing again
+- **A file is downloaded once.** A changelog used several ways (following a pointer, finding the docs layout, reading it) was downloaded again for each: pytest's is half a megabyte
+- **Migration guides are looked for only where a project's layout has them:** NumPy's for x.0 releases, SQLAlchemy's when its versioned changelog exists, Matplotlib's for feature releases once one is found. Other projects were probed for these layouts at every release in the range: 96 requests for a project with 48 releases, now at most 3
+
+### Changed
+- **The cache keeps each kind of data as long as it stays true:** PyPI's version lists 24 hours; release notes and file listings 7 days, or until a newer release; where a project keeps its notes 30 days; what a published release contains (its files and API) 90 days. It stays under 300 MB, dropping what was used least recently. PyPI metadata is stored slim, only what pyupcheck reads (name, version, links, upload times, yanked), so a cold `check-all --deep` of the project above leaves 14 MB instead of 60 MB
+- **The table counts lines, like the details.** `check-all` and `ui` counted each name a line uses, so a package showed 1374 uses in the table and 838 lines in its details. Both count lines now, and the column is called Lines
+- The GitHub Action example in the README and on the website pins `@v0.24.0`. They named v0.21.0 and v0.20.0, and the action installs the version it names. A test keeps the pin at the current release or the one before it
+
+### Added
+- `pyupcheck help` and `pyupcheck help <command>`, the same as `--help` (`pyupcheck help` said "No such command 'help'"). A mistyped command name gets a suggestion
+
+### Internal
+- `tests/test_fetch_budget.py` pins what a check costs: each lookup asked once, refusals remembered, notes read again after a release, two requests for a package the code doesn't import, at most 3 migration-guide guesses for a project without them
+
 ## [0.24.0] - 2026-12-06
 
 Checked end to end on two real projects: the [Python Data Science Handbook](https://github.com/jakevdp/PythonDataScienceHandbook)'s notebooks (pandas 0.18 → 3.1, NumPy 1.11 → 2.5, scikit-learn 0.17 → 1.9, Matplotlib 1.5 → 3.11, SciPy 0.17 → 1.18, seaborn 0.7 → 0.13) and [saleor](https://github.com/saleor/saleor), a Django e-commerce platform (4,390 Python files, 103 dependencies).
