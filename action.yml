@@ -3,7 +3,7 @@ description: >-
   Comment on pull requests that change Python dependency versions (Dependabot,
   Renovate, or by hand) with the call sites each upgrade breaks and what
   `pyupcheck migrate` can fix automatically.
-author: Astronomox
+author: Oriola Abdullahi Adeola
 branding:
   icon: shield
   color: blue

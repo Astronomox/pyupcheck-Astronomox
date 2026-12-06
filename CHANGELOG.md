@@ -2,6 +2,11 @@
 
 All notable changes to pyupcheck are documented here.
 
+## [Unreleased]
+
+### Changed
+- The licence files, the GitHub Action and the VS Code extension name the author in full, Oriola Abdullahi Adeola, as PyPI, the README, the website and the welcome screen already did. The licences said AgbaDev and the Action said Astronomox; Astronomox stays where it is an identifier (the GitHub owner, the repository, the extension's publisher ID) and as the link to the portfolio
+
 ## [0.25.0] - 2026-12-06
 
 `check-all --deep` took 238.5 s on a user's project with 69 pinned dependencies. Profiled from an empty cache on a project with the same 69 pins, 10 of them imported, most of its requests weren't needed:
