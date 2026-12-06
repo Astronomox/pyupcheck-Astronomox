@@ -33,14 +33,14 @@ pyupcheck check-all   # check every dependency in this project
 
 ## What the output looks like
 
-`check-all` opens with one table of every package: current and latest version (with major upgrades marked), a status (`✗ 2 breaking`, `! 1 deprecated`, `? not checked`, `✓ safe`) and how many places your code uses it. What needs attention comes first, and packages already up to date are listed on one line underneath:
+`check-all` opens with one table of every package: current and latest version (with major upgrades marked), a status (`✗ 2 breaking`, `! 1 deprecated`, `? not checked`, `✓ safe`) and how many lines of your code use it. What needs attention comes first, and packages already up to date are listed on one line underneath:
 
 ```
 Package    Current   Latest        Status         Your code
-flask      2.2.5     3.1.3 major   ✗ 1 breaking   4 uses
-numpy      1.26.4    2.5.5 major   ✗ 2 breaking   4 uses
-click      8.1.7     8.5.1         ✓ safe         2 uses
-requests   2.31.0    2.34.2        ✓ safe         3 uses
+flask      2.2.5     3.1.3 major   ✗ 1 breaking   4 lines
+numpy      1.26.4    2.5.5 major   ✗ 2 breaking   4 lines
+click      8.1.7     8.5.1         ✓ safe         3 lines
+requests   2.31.0    2.34.2        ✓ safe         4 lines
 ✓ Already up to date (2): httpx, rich
 ```
 
@@ -54,7 +54,7 @@ Fix what can be fixed automatically (shows the diff first):
   pyupcheck migrate numpy 2.0.0
 ```
 
-A source that couldn't be read (say, GitHub rate-limiting you) is mentioned once in that summary, with a hint, instead of under every package. Terminals that can't print Unicode get ASCII symbols, and `pyupcheck --help` (or `-h`) fits narrow windows.
+A source that couldn't be read (say, GitHub rate-limiting you) is mentioned once in that summary, with a hint, instead of under every package. Terminals that can't print Unicode get ASCII symbols, and `pyupcheck --help` (or `-h`, or `pyupcheck help`) fits narrow windows; `pyupcheck help check-all` shows one command's options.
 
 ## Commands
 
@@ -244,7 +244,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: Astronomox/pyupcheck-Astronomox@v0.21.0
+      - uses: Astronomox/pyupcheck-Astronomox@v0.24.0
         # with:
         #   fail-on: breaking   # make the check fail on breaking usages
         #   deep: "false"       # changelog only (faster)
@@ -355,7 +355,7 @@ It also works where there's no code to diff directly. Type stub packages (`types
 - Polite with the network: at most 8 requests to a host at a time, a single retry after HTTP 429, and one listing call per repository when a GitHub token is set
 - Works for any PyPI package: resolves import names (`pyyaml` -> `yaml`), namespace packages, C extensions, `src/` layouts
 - Parses requirements*.txt, pyproject.toml, Pipfile, setup.cfg, setup.py, environment.yml
-- 24h response cache (`--no-cache` to bypass, `cache-clear` to wipe)
+- Response cache, each kind kept as long as it stays true: PyPI's version lists 24 hours, release notes 7 days or until a newer release, where a project keeps its notes 30 days, what a published release contains 90 days. It stays under 300 MB, dropping what was used least recently (`--no-cache` to bypass, `cache-clear` to wipe)
 - Severity filtering with `--min-severity`
 - Quiet mode (`-q`) for hooks and scripts
 
@@ -371,7 +371,7 @@ Changelogs are read from GitHub releases, root CHANGES files, per-version releas
 
 - Changelog parsing relies on maintainers writing structured changelogs
 - Dynamic attribute access is detected when the name is written out (`getattr(np, "float_")`), not when it's computed at run time (`getattr(np, name)`); `getattr` with a default is a compatibility shim and isn't reported
-- GitHub's API allows 60 requests an hour without a token, 5,000 with one. pyupcheck uses `--github-token`, `GITHUB_TOKEN` or `GH_TOKEN` if set, else the GitHub CLI's token when you're signed in (`gh auth login`); set `PYUPCHECK_NO_GH_AUTH=1` to stop that. Without a token it falls back to the releases feed and raw files, and stops asking the API for the rest of a run once it is rate limited
+- GitHub's API allows 60 requests an hour without a token, 5,000 with one. pyupcheck uses `--github-token`, `GITHUB_TOKEN` or `GH_TOKEN` if set, else the GitHub CLI's token when you're signed in (`gh auth login`); set `PYUPCHECK_NO_GH_AUTH=1` to stop that. Without a token it lists a project's files (one request instead of guessing at a dozen names) while more than 25 of the hourly 60 are left, keeps those for release notes, then falls back to the releases feed and raw files. Once rate limited, it waits for GitHub's reset time before asking the API again
 - Packages that ship only compiled code (CUDA libraries, for example) have no Python API for deep mode to compare; they're checked from their release notes
 - `explain` hasn't been tried against the live Claude API yet
 
@@ -468,6 +468,7 @@ What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)):
 
 | Version | Date | Highlights |
 |---|---|---|
+| 0.25.0 | 2026-12-06 | Fewer, smaller requests: a cold `check-all --deep` of 69 dependencies makes 898 instead of 1,646 and downloads 11.2 MB instead of 18.1 MB; a refused listing is asked for once; packages your code doesn't import cost two small requests; cached notes are read again after a release; `pyupcheck help`; the table counts lines, like the details |
 | 0.24.0 | 2026-12-06 | Checked end to end on the Python Data Science Handbook's notebooks and on saleor: with `--deep`, 124 breaking findings instead of 817, each checked; release notes read more precisely (86.9% of benchmark breaks, from 83.2%); lines aren't blamed for members they don't use or for what made their object; `check-all` on a 4,390-file project in about a minute instead of about 50 minutes; objects followed through factories and module aliases |
 | 0.23.3 | 2026-12-05 | Example commands use a `{package}` placeholder on the website and in the banner |
 | 0.23.2 | 2026-12-05 | About the creator on the website and README; the banner and PyPI name Oriola Abdullahi Adeola, with Astronomox linking to the portfolio |

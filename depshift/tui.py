@@ -47,7 +47,7 @@ COLUMNS = ("package", "current", "latest", "status", "uses")
 # fixed widths: Textual sizes a column from its first contents, so
 # "… checking" would cut off "✓ up to date" and long versions later
 WIDTHS = {"current": 10, "latest": 12, "status": 14, "uses": 5}
-LABELS = {"package": "Package", "current": "Current", "latest": "Latest", "status": "Status", "uses": "Uses"}
+LABELS = {"package": "Package", "current": "Current", "latest": "Latest", "status": "Status", "uses": "Lines"}
 # what a narrower table gives up first; the status is never given up
 LAYOUTS = (COLUMNS, ("package", "current", "latest", "status"), ("package", "latest", "status"),
            ("package", "status"))
@@ -83,6 +83,9 @@ def status_of(r: dict | None) -> str:
 
 
 def _uses(r: dict) -> int:
+    """Lines of your code that use the package, as the details count them."""
+    if r.get("usage_lines") is not None:
+        return r["usage_lines"]
     return r.get("safe_count", 0) + len({(k["file"], k["line"]) for k in r.get("risks", [])})
 
 

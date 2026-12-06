@@ -343,8 +343,11 @@ def _code_cell(r: dict, view: View) -> str:
         return "[dim]not imported[/]"
     if r.get("unchecked") and not r["risks"]:
         return "[dim]couldn't read its release notes[/]"
-    uses = r.get("safe_count", 0) + len({(k["file"], k["line"]) for k in r["risks"]})
-    cell = f"{uses} use{'s' if uses != 1 else ''}"
+    # distinct lines, as the ui's details count them
+    lines = r.get("usage_lines")
+    if lines is None:
+        lines = r.get("safe_count", 0) + len({(k["file"], k["line"]) for k in r["risks"]})
+    cell = f"{lines} line{'s' if lines != 1 else ''}"
     looks = {tidy_note(k["change_description"]) for k in r["risks"]
              if k["severity"] == "warning" and (view.verbose or k.get("confidence") != "low")}
     return cell + (f" [blue]· {len(looks)} to look at[/]" if looks else "")

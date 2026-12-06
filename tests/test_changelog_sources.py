@@ -201,8 +201,9 @@ def test_listing_skips_files_that_are_not_there(monkeypatch):
     assert len([u for u in calls if "raw.githubusercontent" in u]) == 1
 
 
-def test_no_token_means_probing(monkeypatch):
+def test_no_token_and_no_budget_left_means_probing(monkeypatch):
     monkeypatch.setattr(cl, "_github_token", None)
+    monkeypatch.setattr(cl, "_api_remaining", [0])  # anonymous requests are spent
     assert cl.repo_files("o", "r") is None
 
 

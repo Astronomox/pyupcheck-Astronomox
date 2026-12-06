@@ -107,7 +107,7 @@ class _Ordered(click.Group):
 @click.pass_context
 def main(ctx):
     """pyupcheck - Check if upgrading a Python dependency will break your code."""
-    if ctx.invoked_subcommand is not None and ctx.invoked_subcommand != "banner":
+    if ctx.invoked_subcommand is not None and ctx.invoked_subcommand not in ("banner", "help"):
         # Only greet humans: never in CI, pipes, or machine-readable output.
         argv = sys.argv[1:]
         machine = any(a in ("-q", "--quiet", "-f", "--format") or a.startswith("--format=")
@@ -1164,6 +1164,33 @@ Remove-Item Env:_PYUPCHECK_COMPLETE
     }
     print(scripts[shell])
     console.print("\n[dim]Pipe this to your shell config and restart your terminal.[/]")
+
+
+# ── help ──────────────────────────────────────────────────────────────────────
+
+@main.command("help", short_help="Show help for pyupcheck or a command")
+@click.argument("command", required=False)
+@click.pass_context
+def help_cmd(ctx, command):
+    """Show what pyupcheck can do, or how to use one command.
+
+    \b
+    pyupcheck help            all commands
+    pyupcheck help check-all  one command's options
+    """
+    parent = ctx.parent
+    if not command:
+        click.echo(parent.get_help())
+        return
+    cmd = main.get_command(parent, command)
+    if cmd is None:
+        import difflib
+        close = difflib.get_close_matches(command, main.list_commands(parent), n=1)
+        hint = f" Did you mean {close[0]}?" if close else ""
+        click.echo(f"No command called '{command}'.{hint} Try: pyupcheck help", err=True)
+        sys.exit(2)
+    with click.Context(cmd, info_name=command, parent=parent) as sub:
+        click.echo(cmd.get_help(sub))
 
 
 if __name__ == "__main__":

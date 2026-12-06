@@ -58,7 +58,7 @@ def pypi(monkeypatch):
         state["downloads"].append(url)
         return Resp(state["blobs"][url]) if url in state["blobs"] else Resp(status=404)
     monkeypatch.setattr(api, "get_pypi_version_info", version_info)
-    monkeypatch.setattr(api, "get_pypi_info", lambda p: {"releases": {}})
+    monkeypatch.setattr(api, "fetch_project_json", lambda p: {"releases": {}})
     monkeypatch.setattr(api, "http_get", get)
     return state
 
@@ -118,7 +118,7 @@ def test_network_failure_is_not_remembered(pypi, monkeypatch):
         calls.append(1)
         raise OSError("offline")
     monkeypatch.setattr(api, "get_pypi_version_info", down)
-    monkeypatch.setattr(api, "get_pypi_info", down)
+    monkeypatch.setattr(api, "fetch_project_json", down)
     assert api._find_sdist_or_wheel_url("z", "1") is None
     assert api._find_sdist_or_wheel_url("z", "1") is None
     assert len(calls) == 4  # asked again: an outage is not "this release has no files"

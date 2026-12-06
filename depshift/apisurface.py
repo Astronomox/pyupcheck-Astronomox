@@ -14,8 +14,8 @@ import zipfile
 from dataclasses import dataclass, field
 from typing import TypeGuard
 
-from depshift.cache import cache_get, cache_set
-from depshift.changelog import get_pypi_info, get_pypi_version_info
+from depshift.cache import IMMUTABLE_TTL, cache_get, cache_set
+from depshift.changelog import fetch_project_json, get_pypi_version_info
 from depshift.http import http_get
 
 
@@ -110,7 +110,7 @@ def _find_sdist_or_wheel_url(package: str, version: str) -> tuple[str, str] | No
     Python sources and extension module names are read, never executed.
     """
     key = f"disturl3:{package}:{version}"
-    cached = cache_get(key)
+    cached = cache_get(key, IMMUTABLE_TTL)
     if cached is not None:
         return tuple(cached) if cached else None
 
@@ -123,7 +123,9 @@ def _find_sdist_or_wheel_url(package: str, version: str) -> tuple[str, str] | No
         lookup_failed = True
     if not files:
         try:
-            files = get_pypi_info(package).get("releases", {}).get(version, []) or []
+            # the full project document lists every release's files (the
+            # cached metadata keeps only dates and yanked states)
+            files = fetch_project_json(package).get("releases", {}).get(version, []) or []
             lookup_failed = False
         except Exception:
             files = []
@@ -677,7 +679,7 @@ def _resolve_star_imports(surface: APISurface, stars: dict[str, list[tuple[int, 
 def extract_surface(package: str, version: str, _follow: bool = True) -> APISurface | None:
     """Download a version and extract its public API surface (cached)."""
     key = f"surface11:{package}:{version}"
-    cached = cache_get(key)
+    cached = cache_get(key, IMMUTABLE_TTL)
     if cached is not None:
         surf = APISurface(version=version)
         surf.modules = set(cached["modules"])

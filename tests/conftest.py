@@ -22,6 +22,9 @@ def _no_network(monkeypatch):
     # never use the developer's own GitHub CLI token, or carry state between tests
     monkeypatch.setattr(depshift.changelog, "_found_token", [None])
     monkeypatch.setattr(depshift.changelog, "_api_exhausted", [])
+    monkeypatch.setattr(depshift.changelog, "_api_remaining", [None])
+    monkeypatch.setattr(depshift.changelog, "_files_memo", {})
+    monkeypatch.setattr(depshift.changelog, "_fresh_after", {})
     monkeypatch.delenv("GH_TOKEN", raising=False)
 
 

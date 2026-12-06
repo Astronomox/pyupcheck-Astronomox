@@ -1,0 +1,257 @@
+"""What a check costs in requests: each lookup is asked once, a refusal is
+remembered, cached notes are refreshed when a newer release appears, and a
+package your code doesn't import costs two small requests."""
+
+import json
+import os
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+from click.testing import CliRunner
+
+from depshift import cache, cli, project
+from depshift import changelog as cl
+from depshift.changelog import ChangeReport
+from depshift.config import Config
+from depshift.http import TooLarge
+from depshift.output import _code_cell
+
+
+class R:
+    def __init__(self, status=200, body="", headers=None):
+        self.status_code = status
+        self.text = body if isinstance(body, str) else json.dumps(body)
+        self.headers = headers or {}
+
+    def json(self):
+        return json.loads(self.text)
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise OSError(f"HTTP {self.status_code}")
+
+
+class Net:
+    """A fake network: answers from a table (404 otherwise) and records
+    every request."""
+
+    def __init__(self, monkeypatch, routes=None):
+        self.routes = dict(routes or {})
+        self.calls: list[str] = []
+        self._lock = threading.Lock()
+        monkeypatch.setattr(cl, "http_get", self.get)
+
+    def get(self, url, **kw):
+        with self._lock:
+            self.calls.append(url)
+        page = self.routes.get(url)
+        if isinstance(page, BaseException):
+            raise page
+        return page if isinstance(page, R) else R(404)
+
+    def count(self, part):
+        return sum(1 for u in self.calls if part in u)
+
+
+TREE = "https://api.github.com/repos/o/r/git/trees/HEAD?recursive=1"
+RAW = "https://raw.githubusercontent.com/o/r/HEAD/"
+
+
+def feed(*versions):
+    items = "".join(f"<item><title>{v}</title><link>https://pypi.org/project/x/{v}/</link></item>"
+                    for v in versions)
+    return f'<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel>{items}</channel></rss>'
+
+
+# ── the repository listing ────────────────────────────────────────────────────
+
+def test_a_refused_listing_is_asked_for_once(monkeypatch):
+    net = Net(monkeypatch, {TREE: R(403)})
+    monkeypatch.setattr(cl, "_github_token", "t")
+    paths = [f"docs/changelog/{i}.md" for i in range(30)]
+    cl._parallel(lambda p: cl._raw("o", "r", p), paths)
+    assert net.count("git/trees") == 1  # was once per probe
+    assert net.count("raw.githubusercontent") == 30  # unknown, so it still probes
+
+
+def test_anonymous_listing_only_while_the_budget_lasts(monkeypatch):
+    listing = {"tree": [{"path": "CHANGES.rst", "type": "blob"}, {"path": "src/x.py", "type": "blob"}]}
+    net = Net(monkeypatch, {TREE: R(200, listing, {"x-ratelimit-remaining": "40"})})
+    monkeypatch.setattr(cl, "_github_token", None)
+    assert cl.repo_files("o", "r") == {"CHANGES.rst"}
+    assert cl._api_remaining[0] == 40
+    assert cl._raw("o", "r", "HISTORY.md") is None  # listed as absent: no request
+    assert net.count("raw.githubusercontent") == 0
+    cl._api_remaining[0] = cl._API_RESERVE  # what's left is kept for release notes
+    assert cl.repo_files("o", "other") is None
+    assert net.count("repos/o/other") == 0
+
+
+def test_a_tree_too_big_to_list_is_not_asked_for_again(monkeypatch):
+    net = Net(monkeypatch, {TREE: TooLarge("big")})
+    monkeypatch.setattr(cl, "_github_token", "t")
+    assert cl.repo_files("o", "r") is None
+    cl._files_memo.clear()  # a later run
+    assert cl.repo_files("o", "r") is None
+    assert net.count("git/trees") == 1
+
+
+def test_the_rate_limit_ends_when_github_says_it_does():
+    cl._track_api(R(403, headers={"x-ratelimit-reset": str(int(time.time()) - 1)}), anonymous=True)
+    assert not cl._exhausted()
+    cl._track_api(R(403, headers={"x-ratelimit-reset": str(int(time.time()) + 600)}), anonymous=True)
+    assert cl._exhausted()
+    assert not cl._can_spend_anonymous()
+
+
+# ── PyPI ──────────────────────────────────────────────────────────────────────
+
+def test_pypi_metadata_is_kept_slim(monkeypatch):
+    files = [{"filename": f"x-1.0-cp3{i}-none-any.whl", "upload_time": f"2026-01-0{5 - i}T00:00:00",
+              "yanked": False, "digests": {"sha256": "a" * 64}, "url": "https://files.example/x"}
+             for i in range(5)]
+    doc = {"info": {"name": "x", "version": "1.0", "description": "long " * 10000,
+                    "project_urls": {"Source": "https://github.com/o/r"}, "classifiers": ["a"] * 50},
+           "releases": {"1.0": files, "0.9": [], "0.8": [dict(files[0], yanked=True)]}}
+    Net(monkeypatch, {cl.PYPI_API.format(package="x"): R(200, doc)})
+    info = cl.get_pypi_info("x")
+    assert info["info"] == {"name": "x", "version": "1.0", "project_urls": {"Source": "https://github.com/o/r"}}
+    assert info["releases"] == {"1.0": [{"upload_time": "2026-01-01T00:00:00", "yanked": False}],
+                                "0.9": [], "0.8": [{"upload_time": "2026-01-05T00:00:00", "yanked": True}]}
+    assert len(json.dumps(info)) < 400
+    assert cl.release_time(info, "1.0") == 1767225600.0  # 2026-01-01 UTC
+
+
+def test_latest_version_from_the_feed_skips_prereleases_and_yanked(monkeypatch):
+    net = Net(monkeypatch, {
+        cl.PYPI_RELEASES_FEED.format(package="x"): R(200, feed("3.0.0rc1", "2.1.0", "2.0.1", "1.9.0")),
+        cl.PYPI_VERSION_API.format(package="x", version="2.1.0"): R(200, {"info": {"yanked": True}}),
+        cl.PYPI_VERSION_API.format(package="x", version="2.0.1"): R(200, {"info": {"yanked": False}}),
+    })
+    assert project.quick_latest_version("x") == "2.0.1"
+    before = len(net.calls)
+    assert project.quick_latest_version("x", "<2") is None  # an older line: needs the full list
+    assert len(net.calls) == before
+    assert net.count(cl.PYPI_API.format(package="x")) == 0
+
+
+def test_no_feed_means_the_full_metadata(monkeypatch):
+    Net(monkeypatch)
+    assert project.quick_latest_version("x") is None
+
+
+def test_packages_your_code_doesnt_import_cost_two_small_requests(tmp_path, monkeypatch):
+    (tmp_path / "requirements.txt").write_text("fakepkg==1.0.0\n")
+    (tmp_path / "app.py").write_text("import os\n")
+    net = Net(monkeypatch, {
+        cl.PYPI_RELEASES_FEED.format(package="fakepkg"): R(200, feed("2.0.0", "1.0.0")),
+        cl.PYPI_VERSION_API.format(package="fakepkg", version="2.0.0"): R(200, {"info": {"yanked": False}}),
+        cl.PYPI_API.format(package="fakepkg"): AssertionError("the full metadata isn't needed"),
+    })
+    r = project.run_check("fakepkg", None, str(tmp_path), None, Config())
+    assert r["no_usages"] and r["target_version"] == "2.0.0"
+    assert len(net.calls) == 2
+
+
+# ── release notes ─────────────────────────────────────────────────────────────
+
+def test_notes_cached_before_a_release_are_read_again_from_where_they_were(monkeypatch):
+    url = RAW + "CHANGES.rst"
+    net = Net(monkeypatch, {url: R(200, "x" * 60)})
+    assert cl.fetch_raw_changelog("o", "r") == "x" * 60
+    assert cl.fetch_raw_changelog("o", "r") == "x" * 60
+    assert net.count("raw.githubusercontent") == len(cl.CHANGELOG_FILENAMES)  # probed once, then cached
+    cl.note_release("o/r", time.time() + 1)  # a release newer than the cached copy
+    assert cl.fetch_raw_changelog("o", "r") == "x" * 60
+    # read again, from the file it was found in: no probing
+    assert net.count("raw.githubusercontent") == len(cl.CHANGELOG_FILENAMES) + 1
+
+
+def test_a_file_found_once_is_not_downloaded_again(monkeypatch):
+    url = RAW + "doc/en/changelog.rst"
+    net = Net(monkeypatch, {url: R(200, "y" * 100)})
+    assert cl._raw("o", "r", "doc/en/changelog.rst") == "y" * 100
+    assert cl._raw("o", "r", "doc/en/changelog.rst") == "y" * 100
+    assert net.count(url) == 1
+
+
+def test_other_projects_layouts_are_not_probed_once_per_release(monkeypatch):
+    net = Net(monkeypatch)
+    versions = [f"0.{m}.{p}" for m in range(142, 166) for p in (0, 1)]
+    assert cl.fetch_migration_guides("o", "r", "0.141.1", "0.165.1", versions) == []
+    assert net.count("raw.githubusercontent") <= 3  # was 96
+
+
+def test_a_project_with_the_layout_is_read_for_every_feature_release(monkeypatch):
+    path = "doc/api/prev_api_changes/api_changes_{}/removals.rst"
+    net = Net(monkeypatch, {RAW + path.format(v): R(200, "Removals\n--------\n\n" + "x" * 60)
+                            for v in ("3.8.0", "3.9.0")})
+    cl.fetch_migration_guides("o", "r", "3.7.0", "3.9.0", ["3.8.0", "3.8.1", "3.9.0"])
+    assert net.count(path.format("3.8.0")) == 1 and net.count(path.format("3.9.0")) == 1
+    assert net.count("api_changes_3.8.1") == 0  # only feature releases have one
+
+
+# ── the cache ─────────────────────────────────────────────────────────────────
+
+def test_an_entry_written_before_since_is_stale_but_kept():
+    cache.cache_set("k", 1)
+    assert cache.cache_get("k") == 1
+    assert cache.cache_get("k", since=time.time() + 10) is None
+    assert cache.cache_get("k") == 1
+
+
+def test_the_cache_drops_least_recently_used_entries_over_its_limit():
+    d = cache.CACHE_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    for i in range(10):
+        p = d / f"{i:02d}.json"
+        p.write_text("x" * 1000)
+        os.utime(p, (1000 + i, 1000 + i))
+    tmp = d / "a.123.456.tmp"  # left by a crashed run
+    tmp.write_text("x")
+    os.utime(tmp, (1000, 1000))
+    assert cache.prune(limit=5000) == 8
+    assert sorted(p.name for p in d.glob("*.json")) == ["07.json", "08.json", "09.json"]
+    assert not tmp.exists()
+
+
+# ── what you see ──────────────────────────────────────────────────────────────
+
+def _checked(tmp_path, monkeypatch):
+    (tmp_path / "requirements.txt").write_text("fakepkg==1.0.0\n")
+    (tmp_path / "app.py").write_text("import fakepkg\nfakepkg.a(fakepkg.b)\n")
+    info = {"info": {"version": "2.0.0"}, "releases": {"1.0.0": [], "2.0.0": []}}
+    monkeypatch.setattr(project, "get_pypi_info", lambda package, fresh=False: info)
+    report = ChangeReport([], ["changelog"], [], versions_read=["2.0.0"])
+    monkeypatch.setattr(project, "collect_changes", lambda *a, **k: report)
+    return project.run_check("fakepkg", None, str(tmp_path), None, Config())
+
+
+def test_the_table_counts_lines_like_the_details(tmp_path, monkeypatch):
+    r = _checked(tmp_path, monkeypatch)
+    assert r["usage_lines"] == 2 and r["safe_count"] > 2  # the second line uses two names
+    assert _code_cell(r, SimpleNamespace(verbose=False)) == "2 lines"
+
+
+def test_the_ui_counts_lines_too(tmp_path, monkeypatch):
+    pytest.importorskip("textual")  # the UI is an extra
+    from depshift import tui
+    assert tui._uses(_checked(tmp_path, monkeypatch)) == 2
+
+
+def _output(result):
+    try:
+        return result.output + result.stderr
+    except ValueError:  # click < 8.2 mixes them already
+        return result.output
+
+
+def test_help_command():
+    r = CliRunner().invoke(cli.main, ["help"])
+    assert r.exit_code == 0 and "check-all" in r.output and "help" in r.output
+    r = CliRunner().invoke(cli.main, ["help", "check-all"])
+    assert r.exit_code == 0 and "--deep" in r.output and "pyupcheck check-all" in r.output
+    r = CliRunner().invoke(cli.main, ["help", "chek"])
+    assert r.exit_code == 2 and "Did you mean check?" in _output(r)
