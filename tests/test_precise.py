@@ -200,3 +200,41 @@ def test_a_re_export_the_old_version_had_still_matches():
     hit = match_precise([make_usage("numpy.product"), make_usage("numpy.ndarray.product")],
                         diff_surfaces(old, new), "numpy")
     assert [r.usage.attr_chain for r in hit] == ["numpy.product"]
+
+
+def test_uses_of_an_object_made_by_something_removed(tmp_path):
+    """``gmm = GMM(...)`` is reported; ``gmm.predict_proba(X)``, what it
+    returned and the fit in ``GMM(...).fit(X)`` use that object and don't
+    reach GMM again. A method gone from a class that is still there is still
+    reported through an object of it."""
+    import textwrap
+
+    from depshift.scanner import scan_file
+    path = tmp_path / "app.py"
+    path.write_text(textwrap.dedent("""\
+        from sklearn.mixture import GMM
+        from sklearn.cross_validation import cross_val_score
+        from sklearn.linear_model import Ridge
+        gmm = GMM(n_components=4).fit(X)
+        probs = gmm.predict_proba(X)
+        probs.max(1)
+        scores = cross_val_score(model, X, y)
+        scores.mean()
+        r = Ridge()
+        r.old_method()
+    """))
+    changes = [
+        APIChange(kind="removed_export", api="sklearn.mixture.GMM", detail="'GMM' can no longer be imported"),
+        APIChange(kind="removed_module", api="sklearn.cross_validation", detail="module removed"),
+        APIChange(kind="removed_function", api="sklearn.linear_model.Ridge.old_method", detail="method removed",
+                  member_of="Ridge"),
+    ]
+    found = sorted((r.usage.line, r.usage.attr_chain)
+                   for r in match_precise(scan_file(str(path), "sklearn"), changes, "sklearn"))
+    assert found == [
+        (1, "sklearn.mixture.GMM"),
+        (2, "sklearn.cross_validation.cross_val_score"),
+        (4, "sklearn.mixture.GMM"),
+        (7, "sklearn.cross_validation.cross_val_score"),
+        (10, "sklearn.linear_model.Ridge.old_method"),
+    ]

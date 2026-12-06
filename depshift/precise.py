@@ -160,6 +160,16 @@ def match_precise(usages: list[Usage], changes: list[APIChange],
                     return 0
         return 0
 
+    # what made the object a usage goes through, when that is gone (``gmm =
+    # GMM()``, ``scores = cross_val_score(...)`` from a removed module): the
+    # line that made it is reported, and using the object (``gmm.converged_``,
+    # ``scores.mean()``, ``GMM(...).fit(X)``'s fit) doesn't reach it again
+    gone = {ch.api for ch in changes
+            if ch.kind in ("removed_module", "removed_class", "removed_function", "removed_export")}
+
+    def made_by_gone(usage) -> bool:
+        return bool(usage.held) and any(p in gone for p in _prefixes(usage.held))
+
     seen = set()
 
     def add(usage, ch, reason):
@@ -170,6 +180,8 @@ def match_precise(usages: list[Usage], changes: list[APIChange],
         risks.append(PreciseRisk(usage=usage, change=ch, severity="breaking", reason=reason))
 
     for usage in usages:
+        if made_by_gone(usage):
+            continue
         chain = usage.attr_chain
         callable_name = _usage_callable(usage)
 
