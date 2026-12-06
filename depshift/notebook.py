@@ -29,6 +29,9 @@ _KEEP_RE = re.compile(r"^[ \t]*(?:pass  )?# pyupcheck:keep (\d+)$")
 # cell magics whose body is still Python
 _PYTHON_CELL_MAGICS = {"time", "timeit", "capture", "prun", "debug", "pypy"}
 # %magic, !shell, ?help, x = !ls, x = %time f(), obj? / obj??
+# the inside of a JSON string, up to its closing quote: anything but a quote or
+# a backslash, or a backslash and the character it escapes
+_STRING_BODY = re.compile(r'[^"\\]*(?:\\.[^"\\]*)*', re.DOTALL)
 _LINE_NOT_PYTHON = re.compile(r"^\s*(?:[%!?]|[\w.,\s\[\]]+=\s*[!%]|[\w.]+\?\??\s*$)")
 
 
@@ -79,9 +82,9 @@ def _source_lines(text: str) -> dict[int, list[int]]:
         if ch == "\n":
             line += 1
         elif ch == '"':
-            j, start_line = i + 1, line
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
+            start_line = line
+            body = _STRING_BODY.match(text, i + 1)  # always matches, maybe nothing
+            j = body.end() if body else i + 1  # the closing quote
             value = text[i + 1:j]
             i = j
             if stack and stack[-1][0] == "{" and key is None:
@@ -149,12 +152,14 @@ def _python_lines(nb: Notebook, text: str) -> list[str]:
     return out
 
 
-def load(path: str) -> Notebook | None:
+def load(path: str, text: str | None = None) -> Notebook | None:
     """The notebook at ``path`` with its code cells joined, or None if it is
-    not a notebook pyupcheck can read."""
+    not a notebook pyupcheck can read. ``text`` is the file's content, when
+    it has been read already."""
     try:
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
+        if text is None:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
         data = json.loads(text)
     except (OSError, ValueError, RecursionError):  # deeply nested JSON: not a notebook we can read
         return None

@@ -33,14 +33,20 @@ is identical to `app.py`, which checks that migrate doesn't guess.
 
 | Mode | Recall | Precision |
 |---|---|---|
-| changelog (default) | 70.0% | 100% |
-| `--deep` | 100% | 100% |
+| changelog (default) | 86.9% | 100% |
+| `--deep` | 98.1% | 100% |
+| both | 100% | 100% |
 | `migrate` (exact rewrite) | 8/8 cases | |
 
-51 cases, 100 breaking lines, across click, Django, Flask, Jinja,
-Matplotlib, NetworkX, NumPy, pandas, Pillow, Pydantic, PyYAML,
-scikit-learn, SciPy, SQLAlchemy, urllib3 and Werkzeug, including inference
-cases (objects reached through helpers, attributes and chains) and 8
-negative controls (patch releases, APIs that keep working, a deprecation
-that is not yet a removal). Changelog misses are mostly changes worded
-loosely or not written down at all; deep mode catches them.
+56 cases, 107 breaking lines, across click, Django, Flask, Jinja,
+marshmallow, Matplotlib, NetworkX, NumPy, pandas, Pillow, Pydantic, pytest,
+PyYAML, requests, scikit-learn, SciPy, SQLAlchemy, urllib3 and Werkzeug,
+including inference cases (objects reached through helpers, attributes and
+chains), notebooks, and 9 negative controls (patch releases, APIs that keep
+working, a deprecation that is not yet a removal). Changelog misses are
+mostly changes worded loosely or not written down at all; deep mode
+catches them.
+
+How the release notes are read is also checked against 138 real upgrades
+in `tests/test_release_note_corpus.py`: each case there is a note that
+was once read wrong.

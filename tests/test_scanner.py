@@ -208,3 +208,55 @@ def test_getattr_with_literal_name(tmp_path):
                  "c = getattr(linalg, 'norm')\nd = getattr(np, x)\ne = getattr(obj, 'float_')\n")
     dyn = [(u.line, u.attr_chain) for u in scan_file(str(f), "numpy") if u.usage_type == "dynamic_attribute"]
     assert dyn == [(3, "numpy.float_"), (5, "numpy.linalg.norm")]
+
+
+def test_records_the_object_a_usage_goes_through():
+    """``mnist.data`` goes through what fetch_mldata returned, ``s.get``
+    through a Session the code made; the making lines hold nothing."""
+    path = write_temp("""
+        from sklearn.datasets import fetch_mldata
+        import requests
+
+        mnist = fetch_mldata('MNIST original')
+        print(mnist.data)
+        s = requests.Session()
+        s.get('https://example.com')
+    """)
+    try:
+        sk = {(u.attr_chain, u.usage_type): u.held for u in scan_file(path, "sklearn")}
+        assert sk[("sklearn.datasets.fetch_mldata", "function_call")] is None
+        assert sk[("sklearn.datasets.fetch_mldata.data", "attribute_access")] == "sklearn.datasets.fetch_mldata"
+        rq = {(u.attr_chain, u.usage_type): u.held for u in scan_file(path, "requests")}
+        assert rq[("requests.Session", "function_call")] is None
+        assert rq[("requests.Session.get", "function_call")] == "requests.Session"
+    finally:
+        cleanup(path)
+
+
+def test_what_the_line_does_next_with_an_object():
+    """``then``: "." when the line goes on to a member (a usage of its own),
+    "[]" when it indexes the object, None for anything else, and None when
+    the line does more than one of these with it."""
+    path = write_temp("""
+        import numpy as np
+        from numpy import r_
+        np.linalg.norm([1])
+        np.linalg[0]
+        print(np.linalg)
+        r_[1, 2]
+        np.linalg.norm([1]); print(np.linalg)
+        np.random.RandomState(0).rand(3)
+        np.random.RandomState(0)[0]
+    """)
+    try:
+        then = {(u.line, u.attr_chain): u.then for u in scan_file(path, "numpy")}
+        assert then[(9, "numpy.random.RandomState")] == "."  # what it returned goes on to rand
+        assert then[(10, "numpy.random.RandomState")] is None  # what indexing returns isn't followed
+        assert then[(4, "numpy.linalg")] == "."
+        assert then[(4, "numpy.linalg.norm")] is None
+        assert then[(5, "numpy.linalg")] == "[]"
+        assert then[(6, "numpy.linalg")] is None
+        assert then[(7, "numpy.r_")] == "[]"
+        assert then[(8, "numpy.linalg")] is None
+    finally:
+        cleanup(path)

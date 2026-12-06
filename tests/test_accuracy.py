@@ -170,6 +170,36 @@ def test_collect_changes_drops_unversioned_and_out_of_range(monkeypatch):
     assert [e.api for e in report.entries] == ["pkg.a"]
 
 
+def test_notes_tagged_for_another_package_of_the_family(monkeypatch):
+    """opentelemetry-python's changelog covers the API, the SDK and the
+    exporters. Checking opentelemetry-api, a note tagged ``opentelemetry-sdk``
+    is about the SDK (saleor: 6 lines using ``Context`` were matched to a note
+    about the SDK's log records). Untagged notes, and notes tagged for this
+    package or a component, stay."""
+    import depshift.changelog as cl
+    monkeypatch.setattr(cl, "get_pypi_info", lambda p: {"info": {"project_urls": {
+        "Source": "https://github.com/o/r"}}})
+    monkeypatch.setattr(cl, "fetch_github_releases", lambda o, r, token=None: [
+        {"tag_name": "v1.44.0", "body": "\n".join([
+            "- `opentelemetry-sdk`: Removed `opentelemetry.sdk.a`",
+            "- `opentelemetry-api`: Removed `opentelemetry.b`",
+            "- `opentelemetry-sdk`, `opentelemetry-api`: Removed `opentelemetry.c`",
+            "- Removed `opentelemetry.d`",
+            "- logs: Removed `opentelemetry.e`",
+            "- `opentelemetry-exporter-otlp`:",
+            "  - Removed `opentelemetry.f`",
+        ])},
+    ])
+    monkeypatch.setattr(cl, "get_pypi_version_info", lambda p, v: {"info": {"description": ""}})
+    report = collect_changes("opentelemetry-api", "1.37.0", "1.46.1")
+    assert sorted(e.api for e in report.entries) == [
+        "opentelemetry.b", "opentelemetry.c", "opentelemetry.d", "opentelemetry.e"]
+    # checking the SDK, the SDK's notes count and the API's don't
+    report = collect_changes("opentelemetry_sdk", "1.37.0", "1.46.1")
+    assert sorted(e.api for e in report.entries) == [
+        "opentelemetry.c", "opentelemetry.d", "opentelemetry.e", "opentelemetry.sdk.a"]
+
+
 def test_rate_limit_is_an_error_not_empty(monkeypatch):
     import depshift.changelog as cl
     from depshift import cache

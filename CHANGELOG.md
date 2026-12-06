@@ -2,7 +2,49 @@
 
 All notable changes to pyupcheck are documented here.
 
-## [Unreleased]
+## [0.24.0] - 2026-12-06
+
+Checked end to end on two real projects: the [Python Data Science Handbook](https://github.com/jakevdp/PythonDataScienceHandbook)'s notebooks (pandas 0.18 → 3.1, NumPy 1.11 → 2.5, scikit-learn 0.17 → 1.9, Matplotlib 1.5 → 3.11, SciPy 0.17 → 1.18, seaborn 0.7 → 0.13) and [saleor](https://github.com/saleor/saleor), a Django e-commerce platform (4,390 Python files, 103 dependencies).
+
+On the notebooks, 0.23.3 reported 750 breaking and 600 deprecated findings; this release reports 30 and 56. With `--deep` it was 817 and 600, now 124 and 2. Lines shown as "worth a look" by default went from 87 to 0. `-v` lists 788 lines named in a note without a stated change, up from 482, because 478 former findings are now listed there. Every line that is no longer reported was checked. 589 breaking lines from 26 notes and 442 deprecated lines from 11 were misreadings: a removed attribute blamed on its class, a keyword the code doesn't pass, or a fix or an enhancement read as a removal. The other 16 breaking and 28 deprecated lines only use an object whose maker is still reported earlier in the same notebook (`gmm.predict(X)` after `gmm = GMM(...)`). Release notes alone also find 18 lines that 0.23.3 caught only with `--deep`: `plt.cm.get_cmap(...)`, removed in Matplotlib 3.9. Every remaining breaking and deprecated finding was checked against the projects' own notes, and with `--deep`, against the real API.
+
+saleor keeps its dependencies current: 54 of the 103 have a newer release, none of them a new major version. With and without `--deep`, the only line reported is one low-confidence mention, `return pytest.main(argv)`: pytest 9.2's `pytest.main` returns an exit code for plugin import failures instead of raising `ImportError`.
+
+### Fixed
+- **Release notes are read more precisely.** Checked against 138 real upgrades, each misreading kept as a test in `tests/test_release_note_corpus.py`:
+  - A name inside an action or a case is a mention, not what changed: "subclassing `Index`", "constructing a `DataFrame` from ...", "`fillna` with an incompatible value", "`resample` with a `PeriodIndex`"
+  - "X no longer supports Y" removes Y, not X; "no longer supports positional arguments" stays on X. Names that only "no longer accept raw strings" stay (`read_json` with a file path still works)
+  - A removal still to come ("will be removed") is a deprecation; a removal from the docs isn't an API removal; "will not be removed" isn't a removal; header files aren't APIs
+  - "These methods are:" after a paragraph is that paragraph's list, not a heading: pandas 2.2's downcasting list no longer marks `fillna`, `ffill`, `clip`, `where`, `mask` and `replace` as deprecated
+  - Parameters go to their own callables, clause by clause ("`names` and `dtype` from `Index.copy` and `levels` and `codes` from `MultiIndex.copy`"), also when passed as values, after a rename, or lost by several callables at once
+  - Members named by their holder ("the `a` and `b` methods of `X`") are `X.a` and `X.b`; a bare name listed right after a dotted one lives beside it (`json.htmlsafe_dump`); "The `scipy.signal` functions ..." deprecates those functions, not `scipy.signal`
+  - Every name of a leading run changes, not only the first; one key of a mapping (`rcParams`), the kind of member before the members, wrapped table cells and heading parameters are read
+  - "Remove previously deprecated code" promotes only what the notes don't remove or deprecate again later
+  - MyST roles (`` {func}`x` ``) are read like reST roles
+  - A note tagged for another package of the same family isn't about this one: opentelemetry-python's changelog covers the API, the SDK and the exporters, and saleor's 6 lines using `opentelemetry.context.Context` were matched to a note tagged `` `opentelemetry-sdk`: ``
+  - Long lists of names no longer hang: a 40-name list never finished; 300 names now take 0.25 s
+- **Lines aren't flagged for members they don't use.** An import line isn't a use of each member of the module: 83 `import matplotlib.pyplot as plt` lines were "worth a look" because `pyplot.register_cmap` went. The scanner now records what a line does next with an object, so `names.str.capitalize()` and `monte.str[0:3]` aren't matched to `Series.str.__iter__`, and `df.groupby('key').sum()` isn't matched to `DataFrame.groupby.aggregate`. `pd.Series([...])` doesn't use `Series.str.__iter__` either. A star import, `for ch in names.str`, `zip(names.str)` and an object passed on still count
+- **What an object holds isn't what made it**, in both modes: `mnist.data` from `fetch_mldata()`, `gmm.predict(X)` from `GMM()`, `scores.mean()` from the removed `sklearn.cross_validation`. The line that made the object is reported, once. In `--deep` this removed 53 findings on the notebooks: 44 lines that only used such an object, and 9 second findings on a line (`gmm = GMM(n_components=4).fit(X)` was reported for both `GMM` and `GMM.fit`). A member the replacement class doesn't have (`model.covars_` once `GMM` becomes `GaussianMixture`, `grid.grid_scores_` once `GridSearchCV` moves to `model_selection`) isn't reported on its own line; `--deep` used to flag those lines only because their object's maker was gone
+- **Deep mode:**
+  - A removed module-level function or class only matches code that reaches it as `<module>.<name>`: `Series.isnull`, `df.index` and `Index.union` were reported as breaking because `pandas.core.common.isnull` and `pandas.io.sas.sas_constants.index` went (86 false findings)
+  - A line the notes only call deprecated is shown as breaking when the API is gone from the target, with the notes' explanation and replacement kept. scikit-learn deprecated `sklearn.cross_validation`, `grid_search`, `learning_curve`, `GMM` and `Imputer` and never said they were removed
+  - Methods of a class that moved to a private module are compared where it lives now (`DictVectorizer.get_feature_names`, removed in 1.2), and a removed method also reaches subclasses that only inherited it (`TfidfVectorizer` from `CountVectorizer`). Private base classes are kept so their methods are inherited (`PCA.transform` is `_BasePCA`'s); they are never reported themselves. Surfaces are rebuilt once
+  - A parameter that became keyword-only counts only when no positional parameter took its place: pandas 3's `reindex(labels, *, index=...)` still accepts `reindex(cols, axis=1)`
+  - A line the notes already call breaking is marked verified when the API diff bears it out, and keeps the notes' explanation and replacement. Before, only lines the notes missed were marked: on the Flask app from 0.23.0, `db.Binary(128)` now reads "Remove deprecated class `Binary`. Please use `LargeBinary`", verified
+
+### Changed
+- **Large projects are scanned fast.** On saleor every package scan took about 30 s; `check-all` of all 103 dependencies took about 50 minutes and now takes about a minute (47 to 65 s here, `--deep` included). A module that never names the package is skipped unparsed, the project's objects and imports come from one parse per run, and a scan is reused while the files are unchanged. `check-all` on the notebooks went from 4 min 43 s to about 20 s. Notebooks holding images are read 8x faster
+- **Objects are followed further:** through the project's own factories (`def make_db(): return SQLAlchemy()`, `-> Engine` annotations), module aliases (`import app.extensions as ext`; `ext.db.Column`) and objects that hand out another package's names (`get_db().Column`). On saleor this follows 1,946 more uses of GraphQL enums declared `Final[graphene.Enum]` and reads 633 `from_enum` chains as the enum they make. It also finds 12 `Schema.get_type`, 2 `relay.Connection.edges`, 61 Django, 10 Stripe and 4 Celery uses that were missed, and drops 84 wrong attributions (81 graphene `Field`/`String`, 3 Django)
+- The website's "About the creator" heading reads "Meet the creator." instead of a description the creator's portfolio doesn't give
+- The website and README count the benchmark's 9 negative controls (they said 8 since 0.8.3, when all 9 were added) and give the release-notes rate as about 87%. The README's status line now gives the Flask app's current result (17 breaking lines and 2 deprecated, the same as 0.23.3 reports; it said 15) and the two projects above
+
+### Added
+- A package name or version copied from the docs as a placeholder (`pyupcheck check {package}`) gets a hint ("replace it with a package name, like: pyupcheck check requests") instead of a PyPI lookup for `{package}`
+
+### Internal
+- Benchmark: release notes alone catch 86.9% of breaking lines (83.2% in 0.23.3), with no false alarms; `--deep` and the notes together 100%; `migrate` 8 of 8
+- The banner screen test waits for what it expects instead of sleeping, and gives the child process an explicit environment (GNU readline sets `COLUMNS` and `LINES` with C `setenv`, which is how CI's terminal size reached it)
+- Tests never reuse another test's remembered scans
 
 ## [0.23.3] - 2026-12-05
 

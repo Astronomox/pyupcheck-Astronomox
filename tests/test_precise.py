@@ -149,3 +149,92 @@ def test_namespace_packages_are_separate():
     assert match_precise([usage], [change], ["google.protobuf"]) == []
     hit = make_usage("google.protobuf.Message")
     assert len(match_precise([hit], [change], ["google.protobuf"])) == 1
+
+
+# ── a name shared with something removed ─────────────────────────────────────
+
+def _surface(version, functions=(), classes=(), modules=("pkg",), exports=None):
+    from depshift.apisurface import APISurface, FuncSig
+    s = APISurface(version=version, modules=set(modules), classes=set(classes))
+    s.functions = {f: FuncSig(name=f, params=[]) for f in functions}
+    s.exports = {m: set(names) for m, names in (exports or {}).items()}
+    return s
+
+
+def test_a_method_is_not_a_removed_function_of_the_same_name():
+    """pandas 0.18 -> 3.1 with --deep: ``pandas.core.common.isnull`` went, and
+    ``Series.isnull``, ``df.index`` and ``Index.union`` were reported as
+    breaking with it. Only the paths the old version had match."""
+    from depshift.apisurface import diff_surfaces
+    mods = ("pkg", "pkg.core", "pkg.core.common", "pkg.core.missing", "pkg.core.series", "pkg.io.constants")
+    old = _surface("1.0", ["pkg.core.common.isnull", "pkg.core.series.Series.isnull"],
+                   ["pkg.core.series.Series", "pkg.io.constants.index"], mods,
+                   {"pkg": {"isnull", "Series"}})
+    new = _surface("2.0", ["pkg.core.missing.isnull", "pkg.core.series.Series.isnull"],
+                   ["pkg.core.series.Series"], [m for m in mods if m != "pkg.core.common"],
+                   {"pkg": {"isnull", "Series"}})
+    changes = diff_surfaces(old, new)
+    usages = [make_usage("pkg.Series.isnull"), make_usage("pkg.read_csv.index", usage_type="attribute_access"),
+              make_usage("pkg.DataFrame.index", usage_type="attribute_access"), make_usage("pkg.isnull"),
+              make_usage("pkg.io.constants.index")]
+    hit = {r.usage.attr_chain for r in match_precise(usages, changes, "pkg")}
+    # pkg.isnull still works; only the removed class's own path breaks
+    assert hit == {"pkg.io.constants.index"}
+
+
+def test_a_re_export_the_old_version_had_still_matches():
+    """``requests.get`` is ``requests.api.get``: removing it breaks both paths.
+    So does ``numpy.product``, whose re-export NumPy 1.26 builds at run time
+    (``__all__ += fromnumeric.__all__``): any module of the old version can
+    have re-exported it."""
+    from depshift.apisurface import diff_surfaces
+    old = _surface("1.0", ["requests.api.get"], modules=("requests", "requests.api"),
+                   exports={"requests": {"get"}})
+    new = _surface("2.0", modules=("requests", "requests.api"))
+    changes = diff_surfaces(old, new)
+    hit = match_precise([make_usage("requests.get"), make_usage("requests.Session.get")], changes, "requests")
+    assert [r.usage.attr_chain for r in hit] == ["requests.get"]
+    old = _surface("1.26", ["numpy.core.fromnumeric.product"],
+                   modules=("numpy", "numpy.core", "numpy.core.fromnumeric"))
+    new = _surface("2.0", modules=("numpy", "numpy.core", "numpy.core.fromnumeric"))
+    hit = match_precise([make_usage("numpy.product"), make_usage("numpy.ndarray.product")],
+                        diff_surfaces(old, new), "numpy")
+    assert [r.usage.attr_chain for r in hit] == ["numpy.product"]
+
+
+def test_uses_of_an_object_made_by_something_removed(tmp_path):
+    """``gmm = GMM(...)`` is reported; ``gmm.predict_proba(X)``, what it
+    returned and the fit in ``GMM(...).fit(X)`` use that object and don't
+    reach GMM again. A method gone from a class that is still there is still
+    reported through an object of it."""
+    import textwrap
+
+    from depshift.scanner import scan_file
+    path = tmp_path / "app.py"
+    path.write_text(textwrap.dedent("""\
+        from sklearn.mixture import GMM
+        from sklearn.cross_validation import cross_val_score
+        from sklearn.linear_model import Ridge
+        gmm = GMM(n_components=4).fit(X)
+        probs = gmm.predict_proba(X)
+        probs.max(1)
+        scores = cross_val_score(model, X, y)
+        scores.mean()
+        r = Ridge()
+        r.old_method()
+    """))
+    changes = [
+        APIChange(kind="removed_export", api="sklearn.mixture.GMM", detail="'GMM' can no longer be imported"),
+        APIChange(kind="removed_module", api="sklearn.cross_validation", detail="module removed"),
+        APIChange(kind="removed_function", api="sklearn.linear_model.Ridge.old_method", detail="method removed",
+                  member_of="Ridge"),
+    ]
+    found = sorted((r.usage.line, r.usage.attr_chain)
+                   for r in match_precise(scan_file(str(path), "sklearn"), changes, "sklearn"))
+    assert found == [
+        (1, "sklearn.mixture.GMM"),
+        (2, "sklearn.cross_validation.cross_val_score"),
+        (4, "sklearn.mixture.GMM"),
+        (7, "sklearn.cross_validation.cross_val_score"),
+        (10, "sklearn.linear_model.Ridge.old_method"),
+    ]

@@ -216,3 +216,83 @@ def test_meta_package_uses_its_exactly_pinned_dependency(monkeypatch):
     surf = ap._surface_of_pinned_deps("meta", "2.0")
     assert seen == [("meta-core", "2.0", False)]  # one level, == pins only, no extras
     assert "meta.run" in surf.functions and surf.version == "2.0"
+
+
+def test_diff_keyword_only_only_when_no_positional_takes_its_place():
+    """pandas 3's ``reindex(labels=None, *, index=None, ...)`` still takes the
+    one positional argument ``reindex(index=None, columns=None)`` did;
+    matplotlib's ``Ellipse(xy, width, height, *, angle=0)`` doesn't take a
+    fourth."""
+    old = make_surface("0.18", {"pkg.DataFrame.reindex": ["self", "index", "columns"],
+                                "pkg.Ellipse.__init__": ["self", "xy", "width", "height", "angle"]},
+                       classes=["pkg.DataFrame", "pkg.Ellipse"])
+    new = make_surface("3.1", {"pkg.DataFrame.reindex": ["self", "labels", "index", "columns"],
+                               "pkg.Ellipse.__init__": ["self", "xy", "width", "height", "angle"]},
+                       classes=["pkg.DataFrame", "pkg.Ellipse"])
+    new.functions["pkg.DataFrame.reindex"].kwonly = ["index", "columns"]
+    new.functions["pkg.Ellipse.__init__"].kwonly = ["angle"]
+    found = {(c.api, c.param, c.position) for c in diff_surfaces(old, new) if c.kind == "became_keyword_only"}
+    assert found == {("pkg.DataFrame.reindex", "columns", 1), ("pkg.Ellipse.__init__", "angle", 3)}
+
+
+def test_diff_methods_of_a_class_that_moved():
+    """scikit-learn: ``DictVectorizer`` moved from ``dict_vectorizer`` to
+    ``_dict_vectorizer`` and is still imported from ``feature_extraction``;
+    its ``get_feature_names`` went in 1.2. Methods are compared where the
+    class lives now."""
+    from depshift.precise import match_precise
+    from depshift.scanner import Usage
+    old = make_surface("0.17", {"pkg.fe.dict_vectorizer.DictVectorizer.get_feature_names": ["self"],
+                                "pkg.fe.dict_vectorizer.DictVectorizer.fit": ["self", "X"]},
+                       modules=["pkg", "pkg.fe", "pkg.fe.dict_vectorizer"],
+                       classes=["pkg.fe.dict_vectorizer.DictVectorizer"])
+    old.exports = {"pkg.fe": {"DictVectorizer"}}
+    new = make_surface("1.9", {"pkg.fe._dict_vectorizer.DictVectorizer.get_feature_names_out": ["self"],
+                               "pkg.fe._dict_vectorizer.DictVectorizer.fit": ["self", "X", "y"]},
+                       modules=["pkg", "pkg.fe", "pkg.fe._dict_vectorizer"],
+                       classes=["pkg.fe._dict_vectorizer.DictVectorizer"])
+    new.exports = {"pkg.fe": {"DictVectorizer"}}
+    changes = diff_surfaces(old, new)
+    gone = [c for c in changes if c.kind == "removed_function"]
+    assert [(c.api.rsplit(".", 1)[-1], c.member_of) for c in gone] == [("get_feature_names", "DictVectorizer")]
+    assert gone[0].detail == "'DictVectorizer.get_feature_names()' was removed in 1.9"
+    uses = [Usage("app.py", n, chain, chain, "function_call")
+            for n, chain in enumerate(("pkg.fe.DictVectorizer.get_feature_names", "pkg.fe.DictVectorizer.fit"), 1)]
+    assert [r.usage.attr_chain for r in match_precise(uses, changes, "pkg")] == [
+        "pkg.fe.DictVectorizer.get_feature_names"]
+
+
+def test_diff_a_method_moved_to_a_private_base_is_still_there():
+    """scikit-learn 1.x: ``PCA.transform`` and ``KMeans.predict`` live on
+    ``_BasePCA`` and ``_BaseKMeans``. A private base's methods are inherited."""
+    from depshift.apisurface import build_surface
+    old = build_surface("0.17", {"pkg": ["class PCA:\n    def transform(self, X): ...\n    def fit(self, X): ...\n"]})
+    new = build_surface("1.9", {"pkg": ["class _BasePCA:\n    def transform(self, X): ...\n\n"
+                                        "class PCA(_BasePCA):\n    def fit(self, X): ...\n"]})
+    assert diff_surfaces(old, new) == []
+
+
+def test_diff_a_removed_method_reaches_the_subclasses_that_inherited_it():
+    """scikit-learn 1.2: ``get_feature_names`` went from ``CountVectorizer``,
+    and ``TfidfVectorizer(CountVectorizer)`` had only ever inherited it. A
+    subclass with its own (then or now) keeps it."""
+    from depshift.apisurface import build_surface
+    from depshift.precise import match_precise
+    from depshift.scanner import Usage
+    old = build_surface("0.17", {"pkg.text": [
+        "class CountVectorizer:\n    def get_feature_names(self): ...\n\n"
+        "class TfidfVectorizer(CountVectorizer):\n    pass\n\n"
+        "class Hashing(CountVectorizer):\n    def get_feature_names(self): ...\n\n"
+        "class Later(CountVectorizer):\n    pass\n"]})
+    new = build_surface("1.9", {"pkg.text": [
+        "class CountVectorizer:\n    def get_feature_names_out(self): ...\n\n"
+        "class TfidfVectorizer(CountVectorizer):\n    pass\n\n"
+        "class Hashing(CountVectorizer):\n    def get_feature_names(self): ...\n\n"
+        "class Later(CountVectorizer):\n    def get_feature_names(self): ...\n"]})
+    gone = [c for c in diff_surfaces(old, new) if c.kind == "removed_function"]
+    assert [(c.api, sorted(c.inherited_by)) for c in gone] == [("pkg.text.CountVectorizer.get_feature_names",
+                                                                ["TfidfVectorizer"])]
+    uses = [Usage("app.py", n, f"pkg.text.{cls}.get_feature_names", f"pkg.text.{cls}.get_feature_names",
+                  "function_call") for n, cls in enumerate(("CountVectorizer", "TfidfVectorizer", "Hashing", "Later"))]
+    assert [r.usage.attr_chain.split(".")[2] for r in match_precise(uses, gone, "pkg")] == [
+        "CountVectorizer", "TfidfVectorizer"]

@@ -31,3 +31,12 @@ def _private_cache(monkeypatch, tmp_path):
     import depshift.cache
     monkeypatch.setattr(depshift.cache, "CACHE_DIR", tmp_path / "pyupcheck-cache")
     monkeypatch.setattr(depshift.cache, "_disabled", False)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_scans():
+    """Scans remembered by one test are never reused by another."""
+    from depshift import scanner
+    scanner.clear_memo()
+    yield
+    scanner.clear_memo()

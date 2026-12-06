@@ -61,6 +61,23 @@ from depshift.project import (
 from depshift.report import render_github_annotations, render_sarif
 from depshift.scanner import scan_directory
 
+# "{package}", "<package>", "[version]": a placeholder copied from the docs
+_PLACEHOLDER = re.compile(r"^[{<\[][^{}<>\[\]]*[}>\]]$")
+
+
+def _real_argument(ctx, param, value):
+    """A package name or version that is a placeholder copied from the docs
+    ("pyupcheck check {package}") gets a hint, not "not found on PyPI"."""
+    for v in (value if isinstance(value, tuple) else (value,)):
+        if v and _PLACEHOLDER.match(v):
+            if "version" in (param.name or ""):
+                hint = "a version number, like 3.0"
+            else:
+                hint = f"a package name, like: pyupcheck {ctx.info_name} requests"
+            raise click.BadParameter(f"{v} is a placeholder: replace it with {hint}", ctx=ctx, param=param)
+    return value
+
+
 FORMATS = click.Choice(["terminal", "json", "md", "html", "sarif", "github"])
 
 
@@ -116,8 +133,8 @@ def show_banner_cmd(static):
 # ── check ─────────────────────────────────────────────────────────────────────
 
 @main.command(short_help="Check one package upgrade")
-@click.argument("package")
-@click.argument("target_version", required=False)
+@click.argument("package", callback=_real_argument)
+@click.argument("target_version", required=False, callback=_real_argument)
 @click.option("--dir", "-d", "directory", default=".", help="Directory to scan")
 @click.option("--github-token", envvar="GITHUB_TOKEN", default=None)
 @click.option("--format", "-f", "fmt", type=FORMATS, default="terminal")
@@ -162,7 +179,7 @@ def check(package, target_version, directory, github_token, fmt, output, fail_on
 # ── check-all ─────────────────────────────────────────────────────────────────
 
 @main.command("check-all", short_help="Check every dependency")
-@click.argument("packages", nargs=-1)
+@click.argument("packages", nargs=-1, callback=_real_argument)
 @click.option("--dir", "-d", "directory", default=".", help="Project directory")
 @click.option("--github-token", envvar="GITHUB_TOKEN", default=None)
 @click.option("--format", "-f", "fmt", type=FORMATS, default="terminal")
@@ -544,8 +561,8 @@ def watch(directory, interval, releases_every, deep, bell, quiet, jobs, github_t
 # ── explain ───────────────────────────────────────────────────────────────────
 
 @main.command(short_help="Ask Claude how to fix breaks")
-@click.argument("package")
-@click.argument("target_version", required=False)
+@click.argument("package", callback=_real_argument)
+@click.argument("target_version", required=False, callback=_real_argument)
 @click.option("--dir", "-d", "directory", default=".", help="Project directory")
 @click.option("--deep/--no-deep", default=True, show_default=True,
               help="Find breaking usages from the real API diff too (more accurate)")
@@ -632,8 +649,8 @@ def explain(package, target_version, directory, deep, max_findings, effort, mode
 # ── migrate ───────────────────────────────────────────────────────────────────
 
 @main.command(short_help="Rewrite code for an upgrade")
-@click.argument("package")
-@click.argument("target_version", required=False)
+@click.argument("package", callback=_real_argument)
+@click.argument("target_version", required=False, callback=_real_argument)
 @click.option("--dir", "-d", "directory", default=".", help="Project directory")
 @click.option("--write", is_flag=True, help="Apply the changes (default: show a diff only)")
 @click.option("--exclude", "-e", multiple=True)
@@ -935,9 +952,9 @@ def outdated(directory, safe, jobs, github_token, no_cache):
 # ── diff ──────────────────────────────────────────────────────────────────────
 
 @main.command(short_help="Show changes between two versions")
-@click.argument("package")
-@click.argument("from_version")
-@click.argument("to_version")
+@click.argument("package", callback=_real_argument)
+@click.argument("from_version", callback=_real_argument)
+@click.argument("to_version", callback=_real_argument)
 @click.option("--github-token", envvar="GITHUB_TOKEN", default=None)
 @click.option("--no-cache", is_flag=True)
 @click.option("--since", default=None, metavar="YYYY-MM-DD")
@@ -988,7 +1005,7 @@ def diff(package, from_version, to_version, github_token, no_cache, since):
 # ── scan ──────────────────────────────────────────────────────────────────────
 
 @main.command(short_help="Find where your code uses a package")
-@click.argument("package")
+@click.argument("package", callback=_real_argument)
 @click.option("--dir", "-d", "directory", default=".")
 @click.option("--exclude", "-e", multiple=True)
 def scan(package, directory, exclude):
@@ -1051,7 +1068,7 @@ def scan(package, directory, exclude):
 # ── versions ──────────────────────────────────────────────────────────────────
 
 @main.command(short_help="List a package's versions")
-@click.argument("package")
+@click.argument("package", callback=_real_argument)
 @click.option("--dir", "-d", "directory", default=".", help="Project, to mark the version you're on")
 @click.option("--all", "show_all", is_flag=True, help="Every release, not only the newest 15")
 def versions(package, directory, show_all):
