@@ -29,6 +29,10 @@ class Usage:
     # file's line holding that source line, so file:line points at it
     cell: int | None = None
     cell_line: int | None = None
+    # the object the usage goes through when the code made it: s.get with
+    # s = requests.Session() goes through requests.Session. A change to what
+    # made the object is the making line's, not this one's
+    held: str | None = None
 
 
 # statements live only in these lists (a module's or block's body, an except
@@ -614,7 +618,7 @@ class PackageVisitor(ast.NodeVisitor):
             root = root.value
         if isinstance(root, ast.Name):
             self._call_funcs.add(id(root))  # part of a longer chain, recorded there
-        chain = self._resolve_attr_chain(node)
+        chain, held = self._resolve(node)
         if chain and self._is_package_ref(chain):
             self.usages.append(Usage(
                 file=self.filepath,
@@ -622,6 +626,7 @@ class PackageVisitor(ast.NodeVisitor):
                 code=self.lines[node.lineno - 1].strip(),
                 attr_chain=chain,
                 usage_type="attribute_access",
+                held=held,
             ))
         self.generic_visit(node)
 
@@ -640,7 +645,7 @@ class PackageVisitor(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call):
         self._call_funcs.add(id(node.func))
-        chain = self._resolve_attr_chain(node.func)
+        chain, held = self._resolve(node.func)
         if chain and self._is_package_ref(chain):
             kwargs = [kw.arg for kw in node.keywords if kw.arg]
             self.usages.append(Usage(
@@ -651,6 +656,7 @@ class PackageVisitor(ast.NodeVisitor):
                 usage_type="function_call",
                 call_args=[f"pos:{len(node.args)}"],
                 kwargs=kwargs,
+                held=held,
             ))
 
         # getattr(np, "float_") reads np.float_. With a default
@@ -663,7 +669,7 @@ class PackageVisitor(ast.NodeVisitor):
             obj, name = node.args
             if isinstance(name, ast.Constant) and isinstance(name.value, str) \
                     and name.value.isidentifier():
-                base = self._resolve_attr_chain(obj) if isinstance(obj, (ast.Name, ast.Attribute)) else None
+                base, held = self._resolve(obj) if isinstance(obj, (ast.Name, ast.Attribute)) else (None, None)
                 if base and self._is_package_ref(base):
                     self.usages.append(Usage(
                         file=self.filepath,
@@ -671,6 +677,7 @@ class PackageVisitor(ast.NodeVisitor):
                         code=self.lines[node.lineno - 1].strip(),
                         attr_chain=f"{base}.{name.value}",
                         usage_type="dynamic_attribute",
+                        held=held,
                     ))
 
         # detect dynamic imports: importlib.import_module("pkg"), __import__("pkg")
@@ -696,6 +703,12 @@ class PackageVisitor(ast.NodeVisitor):
 
     def _resolve_attr_chain(self, node) -> str | None:
         """Turn a nested Attribute node into a dotted string."""
+        return self._resolve(node)[0]
+
+    def _resolve(self, node) -> tuple[str | None, str | None]:
+        """The dotted name a node reaches, and the object it reaches it
+        through when the code made that object: ``s.get`` with ``s =
+        requests.Session()`` is (requests.Session.get, requests.Session)."""
         parts = []
         current = node
         while isinstance(current, ast.Attribute):
@@ -707,17 +720,17 @@ class PackageVisitor(ast.NodeVisitor):
             parts.reverse()
             base = self._class_of(current)
             if base:
-                return f"{base}.{'.'.join(parts)}"
+                return f"{base}.{'.'.join(parts)}", base
             proxy = self._proxy_of(current)
-            return proxy.resolve(parts) if proxy is not None else None
+            return (proxy.resolve(parts) if proxy is not None else None), None
         if isinstance(current, ast.Name) and current.id == "self" and len(parts) >= 2 \
                 and self._class_stack:
             # self.engine.execute -> sqlalchemy.create_engine.execute
             parts.reverse()
             cls = self.attr_types.get((self._class_stack[-1], parts[0]))
             if cls:
-                return f"{cls}.{'.'.join(parts[1:])}"
-            return None
+                return f"{cls}.{'.'.join(parts[1:])}", cls
+            return None, None
         if isinstance(current, ast.Name):
             parts.append(current.id)
             parts.reverse()
@@ -725,14 +738,14 @@ class PackageVisitor(ast.NodeVisitor):
             rest = ".".join(parts[1:])
             # resolve aliases
             if name in self.aliases:
-                return f"{self.aliases[name]}.{rest}" if rest else self.aliases[name]
+                return (f"{self.aliases[name]}.{rest}" if rest else self.aliases[name]), None
             if name in self.from_imports:
-                return f"{self.from_imports[name]}.{rest}" if rest else self.from_imports[name]
+                return (f"{self.from_imports[name]}.{rest}" if rest else self.from_imports[name]), None
             if name in self.instances and rest:
                 # method/attribute on an instance: s.get -> requests.Session.get
-                return f"{self.instances[name]}.{rest}"
+                return f"{self.instances[name]}.{rest}", self.instances[name]
             if name in self.proxies and rest:
-                return self.proxies[name].resolve(parts[1:])
+                return self.proxies[name].resolve(parts[1:]), None
             if self._dotted and name in self._heads:
                 # an object reached through a project module: ext.db.Column;
                 # the longest key wins (``import app.ext`` makes app.ext the
@@ -740,12 +753,13 @@ class PackageVisitor(ast.NodeVisitor):
                 for i in range(len(parts), 1, -1):
                     key = ".".join(parts[:i])
                     if key in self.instances:
-                        return ".".join([self.instances[key], *parts[i:]]) if i < len(parts) else None
+                        return (".".join([self.instances[key], *parts[i:]]) if i < len(parts) else None,
+                                self.instances[key])
                     if key in self.proxies:
-                        return self.proxies[key].resolve(parts[i:]) if i < len(parts) else None
+                        return (self.proxies[key].resolve(parts[i:]) if i < len(parts) else None), None
             if name == self.package:
-                return ".".join(parts)
-        return None
+                return ".".join(parts), None
+        return None, None
 
     def _is_package_ref(self, chain: str) -> bool:
         return chain == self.package or chain.startswith(f"{self.package}.")

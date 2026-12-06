@@ -208,3 +208,26 @@ def test_getattr_with_literal_name(tmp_path):
                  "c = getattr(linalg, 'norm')\nd = getattr(np, x)\ne = getattr(obj, 'float_')\n")
     dyn = [(u.line, u.attr_chain) for u in scan_file(str(f), "numpy") if u.usage_type == "dynamic_attribute"]
     assert dyn == [(3, "numpy.float_"), (5, "numpy.linalg.norm")]
+
+
+def test_records_the_object_a_usage_goes_through():
+    """``mnist.data`` goes through what fetch_mldata returned, ``s.get``
+    through a Session the code made; the making lines hold nothing."""
+    path = write_temp("""
+        from sklearn.datasets import fetch_mldata
+        import requests
+
+        mnist = fetch_mldata('MNIST original')
+        print(mnist.data)
+        s = requests.Session()
+        s.get('https://example.com')
+    """)
+    try:
+        sk = {(u.attr_chain, u.usage_type): u.held for u in scan_file(path, "sklearn")}
+        assert sk[("sklearn.datasets.fetch_mldata", "function_call")] is None
+        assert sk[("sklearn.datasets.fetch_mldata.data", "attribute_access")] == "sklearn.datasets.fetch_mldata"
+        rq = {(u.attr_chain, u.usage_type): u.held for u in scan_file(path, "requests")}
+        assert rq[("requests.Session", "function_call")] is None
+        assert rq[("requests.Session.get", "function_call")] == "requests.Session"
+    finally:
+        cleanup(path)

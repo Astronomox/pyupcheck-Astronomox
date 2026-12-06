@@ -3,6 +3,7 @@
 import os
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import httpx
 
@@ -313,7 +314,10 @@ _DOCS_REMOVAL = re.compile(
 # "Include ``samesite`` and ``secure`` options when removing the session
 # cookie": something the code does, not an API that goes
 _INCIDENTAL_REMOVAL = re.compile(
-    r"\b(?:when|while|after|before|upon|during|on|for)\s+(?:remov|delet|drop)(?:ing|al)\b", re.IGNORECASE)
+    r"\b(?:when|while|after|before|upon|during|on|for)\s+(?:(?:the|an?|any)\s+)?(?:remov|delet|drop)(?:ing|al)\b|"
+    # "np.unique now supports hash-based duplicate removal": what the code can do
+    r"\b(?:now\s+support|supports|supported|allows?|allowed|enables?|enabled|adds|added|implements?|implemented|"
+    r"faster|speeds?\s+up)\b(?:\s+\S+){0,4}?\s+\S*removal\b", re.IGNORECASE)
 # "A custom directory will not be removed automatically": nothing goes
 _NOT_REMOVED = re.compile(
     r"(?:\bnot|\bnever|n't)\s+(?:be(?:en)?\s+|being\s+|get\s+)?(?:remov|delet|drop)\w*", re.IGNORECASE)
@@ -341,14 +345,23 @@ _RENAME_PATTERNS = [
     (re.compile(r"\brenam(e|ed|es|ing)\b", re.IGNORECASE), "medium"),
     (re.compile(r"\bmoved?\s+(to|from|into)\b", re.IGNORECASE), "low"),
 ]
+_NOT_PASSING = re.compile(r"^\W*(?:\|[\w ]+\|\W*)*(?:not|never)\s+(?:passing|specifying|providing|giving|setting)\b",
+                          re.IGNORECASE)
+# "Fixed a regression in :class:`TSNE` where it no longer supported ...":
+# the clause after the bug says what the bug did
+_BUG_CLAUSE = re.compile(
+    r"^\W*fix(?:e[sd]|ing)?\s+(?:an?\s+|the\s+)?(?:[\w-]+\s+){0,2}?(?:regression|bug|issue|problem|crash|error)s?\b"
+    r"(?:[^.;]|\.(?=\w))*?\b(?:where|when|whereby|in\s+which|that|which|causing)\b(?:[^.;]|\.(?=\w))*", re.IGNORECASE)
 # lines that describe a fix, not an API change ("Fixed crash when removing items")
 _FIX_LINE = re.compile(r"^(fix(e[sd])?|fixing|correct(ed|s)?|resolve[sd]?|prevent(ed|s)?)\b", re.IGNORECASE)
 
 # ``@pytest.fixture`` (a decorator) names pytest.fixture
-_API_BACKTICK = re.compile(r"`{1,2}:?(?:\w+:)*`?[~@]?\.?([a-zA-Z_][\w.]*(?:\(\))?)`{1,2}")
+_API_BACKTICK = re.compile(
+    r"`{1,2}:?(?:\w+:)*`?[~@]?\.?([a-zA-Z_][\w.]*(?:\(\))?)(?:\[(?:\w*|\"[^\"`]*\"|'[^'`]*')\])?`{1,2}")
 _API_DOTTED = re.compile(r"(?:^|[\s(])([a-zA-Z_]\w*\.[a-zA-Z_][\w.]*(?:\(\))?)")
 _REPLACEMENT = re.compile(
     r"(?:\b(?:use|in favou?r of|replaced (?:by|with)|superseded by|renamed to|moved to|instead,? use|"
+    r"replace\s+(?:them|it|this|these|those)\s+(?:by|with)|"
     r"merged\s+into(?:\s+the)?|"
     r"alias(?:es)?(?:\s+\([^)]*\))?\s+(?:of|for)|"
     r"(?:renam|mov)\w*\s+(?:\{\w+\})?`{0,2}@?[\w.:~]+`{0,2}\s+(?:to|into))"
@@ -364,7 +377,8 @@ _OLD_NAME_IN_PHRASE = re.compile(r"(?:renam|mov)\w*\s+(?:\{\w+\})?`{0,2}@?[\w.:~
 # words right after a replacement that make it more than a rename:
 # "use ``np.asarray`` with a float dtype", "use ``X`` and pass ``y=``"
 _QUALIFIED = re.compile(
-    r"^`{0,2}(?:\(\))?`{0,2}\s+(?:with(?!\s+the\s+same\b)|passing|plus|and\s+(?:pass|set|specify|add|call|wrap)\w*|"
+    # "use ``matplotlib.colormaps[name]``": an entry of colormaps, not colormaps
+    r"^\[|^`{0,2}(?:\(\))?`{0,2}\s+(?:with(?!\s+the\s+same\b)|passing|plus|and\s+(?:pass|set|specify|add|call|wrap)\w*|"
     r"together\s+with|combined\s+with|followed\s+by|on\s+the\s+result|wrapped\s+in)\b", re.IGNORECASE)
 
 
@@ -435,8 +449,10 @@ def removed_in_version(line: str) -> str | None:
 
 _RANK = {"low": 0, "medium": 1, "high": 2}
 _PARAM_OF = re.compile(
-    r"`{1,2}([a-zA-Z_]\w*)`{1,2}\s+(?:option|param|parameter|argument|arg|kwarg|keyword argument|keyword)s?"
-    r"\s+(?:(?:of|to|in|for|from)\s+(?:the\s+)?(?:(?:undocumented|private|internal)\s+)?"
+    # matplotlib writes a parameter as *name*: "*canvas* parameter to ``MultiCursor``"
+    r"(?:`{1,2}|(?<![*`\w])\*)([a-zA-Z_]\w*)(?:`{1,2}|\*(?![*\w]))\s+(?:option|param|parameter|argument|arg|kwarg|"
+    r"keyword argument|keyword)s?\s+(?:(?:of|to|in|for|from|on)\s+(?:the\s+)?(?:(?:undocumented|private|internal)\s+)?"
+    r"(?:(?:functions|methods|classes|constructors)\s+)?"
     # "``prefix`` parameter or ``Schema`` class is removed" (marshmallow
     # 3.0.0b18): a parameter and a class are no alternatives, the "or" is "of"
     r"|or\s+(?=(?::\w+:|\{\w+\})?`{1,2}~?\.?[a-zA-Z_][\w.]*(?:\(\))?`{1,2}\s+(?:class|function|method)\b))"
@@ -447,6 +463,20 @@ _ARG_AS = re.compile(
     r"\b(?:option|param|parameter|argument|arg|kwarg|keyword argument|keyword)s?\s+(?:as|named|called)\s+"
     r"`{1,2}([a-zA-Z_]\w*)`{1,2}\s+(?:to|of|in|for|on)\s+(?:the\s+)?(?::\w+:|\{\w+\})?`{1,2}~?\.?"
     r"([a-zA-Z_][\w.]*(?:\(\))?)`{1,2}", re.IGNORECASE)
+# "*numdecs* parameter and attribute of ``LogLocator``" (a name in backticks
+# is read as a member phrase, with any phrase after it)
+_EMPHASIS_PARAM_ATTR = re.compile(
+    r"(?<![*`\w])\*([a-zA-Z_]\w*)\*(?![*\w])\s+(?:param|parameter|argument|arg|kwarg|keyword)s?\s+(?:and|or|and/or)\s+"
+    r"(?:attribute|property)s?\s+(?:of|to|in|for|on)\s+(?:the\s+)?(?::\w+:|\{\w+\})?`{1,2}~?\.?"
+    r"([a-zA-Z_][\w.]*(?:\(\))?)`{1,2}", re.IGNORECASE)
+# "The `verbose` parameter was deprecated for :class:`impute.SimpleImputer`":
+# SimpleImputer.verbose, the change between the parameter and its owner
+_PARAM_VERB_OF = re.compile(
+    r"(?:`{1,2}|(?<![*`\w])\*)([a-zA-Z_]\w*)(?:`{1,2}|\*(?![*\w]))\s+(?:option|param|parameter|argument|arg|kwarg|"
+    r"keyword argument|keyword)s?\s+(?:(?:is|are|was|were|has\s+been|have\s+been)\s+)?(?:now\s+)?"
+    r"(?:deprecated|removed|renamed|dropped|deleted)\s+(?:in|for|from|of|on)\s+(?:the\s+)?"
+    r"(?:(?:undocumented|private|internal)\s+)?(?:(?:method|function|class|constructor)\s+)?"
+    r"(?::\w+:|\{\w+\})?`{1,2}~?\.?([a-zA-Z_][\w.]*(?:\(\))?)`{1,2}", re.IGNORECASE)
 # "The ``foo`` and ``bar`` methods of ``Baz`` were removed": Baz.foo and
 # Baz.bar. Baz is only where they were.
 _MEMBER_NOUN_OF = re.compile(
@@ -454,6 +484,11 @@ _MEMBER_NOUN_OF = re.compile(
     r"alias(?:es)?|submodules?)\s+(?:of|in|on)\s+(?:the\s+)?(?::\w+:|\{\w+\})?`{1,2}~?\.?"
     r"([A-Za-z_][\w.]*)(?:\(\))?`{1,2}", re.IGNORECASE)
 _SPAN = re.compile(r"(?::\w+:|\{\w+\})?(`{1,2})[^`]+\1(?:\(\))?")
+# Patterns below write a code span as (?<!`)`{1,2}[^`]+`{1,2}(?!`): a span
+# doesn't start or end inside a pair of backticks. Without that, "``a``,
+# ``b``" also reads as "``a`" then "`, `" then "`b``", and a pattern that
+# repeats spans tries every such reading of a long list before it fails
+# (twenty names took seconds, forty never finished)
 # what joins names in a list; reST writes a plural as "`.Locator`\\s"
 _JOINER = re.compile(r"(?:\\s)?\s*(?:(?:,|/|&|\band\b|\bor\b)\s*)*", re.IGNORECASE)
 
@@ -474,11 +509,18 @@ def _span_run(line: str, pos: int) -> list[str]:
 
 
 def _run_end(line: str, pos: int) -> int:
-    """Where a run of code spans joined on at ``pos`` ends."""
-    while (joiner := _JOINER.match(line, pos)) and joiner.group(0).strip() \
-            and (span := _SPAN.match(line, joiner.end())):
+    """Where a run of code spans joined on at ``pos`` ends. An aside between
+    two names doesn't end it: "``pick`` (use ``Figure.pick`` instead),
+    ``resize``, ``draw_event``"."""
+    while True:
+        aside = _ASIDE.match(line, pos)
+        joiner = _JOINER.match(line, aside.end() if aside else pos)
+        if not (joiner and joiner.group(0).strip() and (span := _SPAN.match(line, joiner.end()))):
+            return pos
         pos = span.end()
-    return pos
+
+
+_ASIDE = re.compile(r"\s+\([^()]+\)")  # not the "()" of "``get_joining_columns()``"
 
 
 def _run_before(line: str, pos: int) -> tuple[int, list[str]]:
@@ -505,16 +547,49 @@ _HOLDS_OWNERS = re.compile(r"\s*(?:classes|objects|instances|subclasses|types|mo
 
 # "methods on :class:`_sql.Select` such as ``append_whereclause()``": the
 # holder first, then examples of its members
+_FOLLOWING = re.compile(
+    r"^\W*(?:the\s+)?following\s+(?:(?:deprecated|private|public)\s+)?(?:methods|attributes|properties|members|"
+    r"fields|functions|classes|constants|aliases|submodules|APIs)\s+(?:of|in|on|from)\b", re.IGNORECASE)
 _MEMBERS_SUCH_AS = re.compile(
-    r"\b(?:methods|attributes|properties|members|fields|functions|classes|constants|aliases|submodules)\s+"
-    r"(?:of|in|on)\s+(?:the\s+)?(?::\w+:|\{\w+\})?`{1,2}~?\.?([A-Za-z_][\w.]*)(?:\(\))?`{1,2}\s*,?\s*"
-    r"(?:such\s+as|like|including|e\.g\.,?|namely)\s+", re.IGNORECASE)
+    r"\b(?:methods|attributes|properties|members|fields|functions|classes|constants|aliases|submodules|APIs)\s+"
+    r"(?:of|in|on)\s+(?:the\s+)?(?::\w+:|\{\w+\})?`{1,2}~?\.?([A-Za-z_][\w.]*)(?:\(\))?`{1,2}"
+    # "Remove deprecated APIs in ``easy_install``: ``get_script_args``, ..."
+    r"(?:\s*,?\s*(?:such\s+as|like|including|e\.g\.,?|namely)|(?:\s+(?:module|class|package))?\s*:)\s+",
+    re.IGNORECASE)
 # "The `scipy.signal` functions ``bspline``, ``quadratic`` & ``cubic``": the
 # holder, the kind of member, then the members
 _HOLDER_NOUN = re.compile(
     r"(?::\w+:|\{\w+\})?`{1,2}~?\.?([A-Za-z_][\w.]*)(?:\(\))?`{1,2}\s+"
     r"(?:methods?|attributes?|propert(?:y|ies)|members?|fields?|functions?|class(?:es)?|constants?|"
-    r"alias(?:es)?|submodules?)\s+(?=(?::\w+:|\{\w+\})?`)", re.IGNORECASE)
+    # ":class:`cluster.MiniBatchKMeans` attributes, `counts_` and `init_size_`, are"
+    r"alias(?:es)?|submodules?)\s*,?\s+(?=(?::\w+:|\{\w+\})?`)", re.IGNORECASE)
+# "The property ``residues_`` of :class:`LinearRegression`", "The attributes
+# ``coef_`` and ``intercept_`` are now deprecated in :class:`MultinomialNB`,
+# :class:`ComplementNB`": the kind of member, the members, then whose
+_NOUN_FIRST = re.compile(
+    r"\b(?:methods?|attributes?|propert(?:y|ies)|members?|fields?)\s+(?=(?::\w+:|\{\w+\})?`)", re.IGNORECASE)
+_TO_OWNER = re.compile(
+    # "Rename the fitted attribute `base_estimator_` to `estimator_` in the
+    # following classes: :class:`ensemble.BaggingClassifier`, ...": the new
+    # name comes between, and the owners after a heading
+    r"(?:\s+(?:to|as)\s+`{1,2}[a-zA-Z_]\w*`{1,2})?"
+    r"\s*,?\s+(?:(?:(?:is|are|was|were|has\s+been|have\s+been)\s+)?(?:now\s+)?"
+    r"(?:deprecated|removed|renamed|dropped|deleted)\s+)?(?:of|in|on|from|for)\s+(?:the\s+)?"
+    r"(?:class(?:es)?\s+|following\s+(?:classes|estimators|functions|methods|objects)\s*:\s*)?"
+    r"(?=(?::\w+:|\{\w+\})?`)", re.IGNORECASE)
+# "In `~.LogLocator`, the methods ``base`` and ``subs`` for setting the
+# respective parameter are deprecated": where they live, then the members
+_IN_HOLDER = re.compile(
+    r"^\W*(?:in|for|on)\s+(?:the\s+)?(?:(?:class|module)\s+)?(?::\w+:|\{\w+\})?`{1,2}~?\.?([A-Za-z_][\w.]*)(?:\(\))?"
+    r"`{1,2}(?:\s+(?:class|module|objects?))?\s*,\s+(?:the\s+)?"
+    r"(?:(?:methods?|attributes?|propert(?:y|ies)|members?|fields?)\s+)?(?=(?::\w+:|\{\w+\})?`)", re.IGNORECASE)
+# "``num2julian``, ``julian2num`` and ``JULIAN_OFFSET`` of the `.dates` module
+# are removed", "``unit_cube`` and ``tunit_edges`` of `.Axes3D` are
+# deprecated": names, then where they live, then what happened to them
+_OF_OWNER = re.compile(
+    r"\s+(?:of|in(?=\s+(?:the\s+)?\S+\s+(?:module|package)\b))\s+(?:the\s+)?(?::\w+:|\{\w+\})?`{1,2}~?\.?"
+    r"([A-Za-z_][\w.]*)(?:\(\))?`{1,2}(?:\s+(?:module|package|submodule|namespace|class))?"
+    r"(?=\s+(?:is|are|was|were|has|have|will)\b)", re.IGNORECASE)
 
 
 def _members_of(line: str) -> tuple[str, list[str], bool, int, int] | None:
@@ -525,7 +600,7 @@ def _members_of(line: str) -> tuple[str, list[str], bool, int, int] | None:
     for ever on a long list."""
     spans = list(_SPAN.finditer(line))
     for k, span in enumerate(spans):
-        noun = _MEMBER_NOUN_OF.match(line, span.end())
+        noun = _MEMBER_NOUN_OF.match(line, span.end()) or _OF_OWNER.match(line, span.end())
         if not noun:
             continue
         first = k
@@ -542,6 +617,20 @@ def _members_of(line: str) -> tuple[str, list[str], bool, int, int] | None:
     if such and first_span:
         end = _run_end(line, first_span.end())
         return line[first_span.start():end], [such.group(1)], True, such.start(), end
+    held = _IN_HOLDER.match(line)
+    first_span = _SPAN.match(line, held.end()) if held else None
+    if held and first_span:
+        end = _run_end(line, first_span.end())
+        return line[first_span.start():end], [held.group(1)], True, held.start(), end
+    for noun in _NOUN_FIRST.finditer(line):
+        first_span = _SPAN.match(line, noun.end())
+        end = _run_end(line, first_span.end()) if first_span else 0
+        to_owner = _TO_OWNER.match(line, end) if first_span else None
+        owner = _SPAN.match(line, to_owner.end()) if to_owner else None
+        if first_span and owner:
+            holders = [*_extract_apis(owner.group(0)), *_span_run(line, owner.end())]
+            tail = _run_end(line, owner.end())
+            return line[first_span.start():end], holders, not _HOLDS_OWNERS.match(line, tail), noun.start(), tail
     return None
 
 
@@ -565,23 +654,143 @@ _POSSESSIVE = re.compile(r"(?::\w+:|\{\w+\})?`{1,2}~?\.?([a-zA-Z_][\w.]*?)(?:\(\
                          r"`{1,2}([a-zA-Z_]\w*)`{1,2}")
 
 
+_UNDONE = re.compile(
+    r"^\W*(?:\|[\w ]+\|\W*)*(?:revert(?:s|ed|ing)?|undo(?:es|ne)?|undid|roll(?:s|ed)?\s+back)\b|"
+    r"\bun-?deprecat\w*|\brevert(?:s|ed|ing)?\s+(?:the\s+)?(?:(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)\s+)?"
+    r"(?:deprecation|removal)\b", re.IGNORECASE)
+_TYPE_CHANGE = re.compile(
+    r"\b(?:replac|chang|convert|switch)\w*\s+(?:the\s+)?(?:(?:attribute|property|return\s+value|type)\s+)?"
+    r"(?:(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)\s+)?(?:from\s+)?`{1,2}(?:dict|list|tuple|set|str|int|float|bool|"
+    r"ndarray|array|DataFrame|Series)`{1,2}\s+(?:to|into)\b", re.IGNORECASE)
+_PROPOSED = re.compile(r"\bpropos(?:e|es|ed|al|als|ing)\b|\bunder\s+discussion\b", re.IGNORECASE)
 _CONDITIONAL = re.compile(r"^\W*(?:if|when|whenever|unless)\b", re.IGNORECASE)
 
 
 class _ParamOf:
-    """A (parameter, owner) pair found in a note, shaped like _PARAM_OF's match."""
+    """A (parameter, owner) pair found in a note, shaped like _PARAM_OF's
+    match; ``owner_at`` is where the owner is written, when a run of owners
+    can end there ("``foo`` and ``bar`` no longer accept a ``timeout``
+    argument")."""
 
-    def __init__(self, param: str, owner: str):
+    def __init__(self, param: str, owner: str, owner_at: int | None = None):
         self._groups = (param, owner)
+        self.owner_at = owner_at
 
     def group(self, i: int) -> str:
         return self._groups[i - 1]
 
 
+def _unaffected(line: str, pos: int) -> bool:
+    """Is the sentence at ``pos`` about what stays ("This does not affect
+    the *cmp* argument to `attr.s`")?"""
+    start = max((m.end() for m in re.finditer(r"[.!?]\s+(?=[A-Z`*(:])", line[:pos])), default=0)
+    end = re.search(r"[.!?](?:\s+(?=[A-Z`*(:])|$)", line[pos:])
+    sentence = line[start:pos + (end.start() if end else len(line))]
+    return _UNAFFECTED.search(sentence) is not None
+
+
+_VALUES_RUN = re.compile(
+    r"\b(?:strings?|(?:string\s+)?values?|literals?)\s+"
+    r"((?:(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)(?:\s*(?:,|&))?\s*(?:(?:and|or)\s+)?)+)",
+    re.IGNORECASE)
+
+
+def _named_values(line: str) -> set[str]:
+    """The names a note gives as values ("Deprecated strings ``H`` and
+    ``N`` denoting units"), which are not APIs."""
+    return {a for m in _VALUES_RUN.finditer(line) for a in _extract_apis(m.group(1))}
+
+
+_DOING = re.compile(
+    r"^\W*(?:\|[\w ]+\|\W*)*(?:deprecat|remov|disallow)\w*\s+(?:the\s+)?"
+    r"((?:(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)(?:\(\))?(?:\s*(?:,|\band\b|\bor\b|&))?\s*)+)"
+    r"(?:(?!(?:methods?|functions?|class(?:es)?|attributes?|propert(?:y|ies)|arguments?|parameters?|keywords?|"
+    r"options?|aliases?|modules?|objects?|instances?|constants?|fields?|settings?|types?|exceptions?|"
+    r"warnings?|decorators?|submodules?|packages?|backends?|helpers?|accessors?)\b)[a-z]+\s+)?"
+    r"(?:\([^)]*\)\s*)?"
+    r"(?:raising|returning|accepting|allowing|ignoring|silently|inferring|casting|coercing|treating|giving|"
+    r"producing|emitting|operating|performing|keeping|defaulting|failing|behaving|being|having|when|whenever|"
+    r"if|unless)\b", re.IGNORECASE)
+
+
+# "Deprecated :meth:`~Series.fillna` with an incompatible value that requires
+# dtype casting", "Deprecated :meth:`Series.resample` and
+# :meth:`DataFrame.resample` with a :class:`PeriodIndex`": calls in that case.
+# Not "with no replacement", nor "``X``, with ``Y`` suggested instead"
+_WITH_CASE = re.compile(
+    r"^\W*(?:\|[\w ]+\|\W*)*(?:deprecat|remov|disallow)\w*\s+(?:the\s+)?"
+    r"((?:(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)(?:\(\))?\s*(?:,|/|\band\b|\bor\b|&)\s*)*"
+    r"(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)(?:\(\))?)"
+    r"\s+(?:(?:methods?|functions?|class(?:es)?)\s+)?with\s+(?!no\b|any\b)", re.IGNORECASE)
+
+
+def _doing_something(line: str) -> set[str]:
+    """The names of "Deprecated :class:`Series` and :class:`Resampler`
+    reducers (e.g. ``min``) raising a ``NotImplementedError`` when ...",
+    "Deprecated :func:`concat` behavior when ...": what they do in some case
+    changes, they stay."""
+    m = _DOING.match(line) or _WITH_CASE.match(line)
+    return set(_extract_apis(m.group(1))) if m else _run_with_a_case(line)
+
+
+# ":meth:`DatetimeIndex.astype`, ... :meth:`DataFrame.astype` with
+# ``datetime64`` ... dtypes no longer allow converting to integer dtypes other
+# than "int64"": an item that opens with names, then the case they are in
+_CASE_WITH = re.compile(r"\s+with\s+(?!no\b|any\b)", re.IGNORECASE)
+_RUN_GAP = re.compile(r"\s*(?:(?:,|/|&|\band\b|\bor\b)\s*)?", re.IGNORECASE)
+_ITEM_MARKS = re.compile(r"(?:[^\w:`{|]|\|[\w ]+\|)*")  # bullets, "|API|"
+
+
+def _run_with_a_case(line: str) -> set[str]:
+    """The names an item opens with when a "with" case follows them (the
+    list may miss a comma)."""
+    marks = _ITEM_MARKS.match(line)
+    span = _SPAN.match(line, marks.end() if marks else 0)
+    names: list[str] = []
+    while span:
+        names.append(span.group(0))
+        if _CASE_WITH.match(line, span.end()):
+            return set(_extract_apis(" ".join(names)))
+        gap = _RUN_GAP.match(line, span.end())
+        span = _SPAN.match(line, gap.end()) if gap else None
+    return set()
+
+
+@lru_cache(maxsize=16384)
+def _rx(pattern: str, flags: int = 0) -> "re.Pattern[str]":
+    """re.compile for the patterns built around one name. re's own cache
+    holds a few hundred, and one long changelog builds thousands, which
+    would otherwise be compiled again on every item."""
+    return re.compile(pattern, flags)
+
+
+def _only_keyed(line: str, api: str) -> bool:
+    """Does the note name ``api`` only with a key ("``rcParams["boxplot.vertical"]``
+    is deprecated")? One entry changes, not every use of the mapping."""
+    name = re.escape(api.rsplit(".", 1)[-1])
+    subs = _rx(rf"`{{1,2}}[^`]*?\b{name}(\[[^\]`]*\])?`{{1,2}}").findall(line)
+    return bool(subs) and all(sub[:2] in ('["', "['") for sub in subs)
+
+
+def _said_unaffected(line: str, api: str) -> bool:
+    """Is every mention of ``api`` in a sentence about what stays?"""
+    if api == "unknown":
+        return False
+    name = re.escape(_as_written(line, api))
+    spots = [m.start() for m in _rx(rf"`{{1,2}}~?\.?(?:[\w.]*\.)?{name}(?:\(\))?`{{1,2}}").finditer(line)]
+    return bool(spots) and all(_unaffected(line, p) for p in spots)
+
+
+_UNAFFECTED = re.compile(r"\b(?:does|do|did|will)\s+not\s+affect\b|\b(?:is|are)\s+not\s+affected\b|\bunaffected\b|"
+                         r"\bremains?\s+(?:supported|available|unchanged)\b|\bstill\s+(?:works?|supported|available)\b",
+                         re.IGNORECASE)
+
+
 def _param_of(line: str):
     """The parameter (or option, or member) of one API that a note is about,
     as group(1) and the API as group(2); None when the note names none."""
-    m = _PARAM_OF.search(line)
+    m = next((m for p in (_PARAM_OF, _PARAM_VERB_OF, _EMPHASIS_PARAM_ATTR) for m in p.finditer(line)
+              if not _unaffected(line, m.start())), None)
     if m:
         return m
     m = _ARG_AS.search(line)
@@ -590,9 +799,12 @@ def _param_of(line: str):
     m = _POSSESSIVE.search(line)
     if m:
         return _ParamOf(m.group(2), m.group(1))
-    m = _ADJACENT_PARAM.search(line) or _NO_LONGER_TAKES.search(line)
+    m = _ADJACENT_PARAM.search(line)
     if m:
         return _ParamOf(m.group(2), m.group(1))
+    m = _NO_LONGER_TAKES.search(line)
+    if m:
+        return _ParamOf(m.group(2), m.group(1), m.start())
     return None
 
 
@@ -600,13 +812,36 @@ _KEYWORD_FROM = re.compile(
     # not "positional arguments ``name`` and ``x`` to ``BaseConstraint``":
     # how they are passed changes, the parameters stay
     r"(?<!positional\s)\b(?:option|param|parameter|argument|arg|kwarg|keyword argument|keyword)s?\s+"
-    r"((?:`{1,2}[a-zA-Z_]\w*`{1,2}\s*(?:,|&|\band\b|\bor\b)?\s*)+?)(?:from|of|in(?!\s+favou?r)|to|for)\b",
+    r"((?:`{1,2}[a-zA-Z_]\w*`{1,2}(?:\s*(?:,|&|\band\b|\bor\b))?\s*)+?)(?:from|of|in(?!\s+favou?r)|to|for|on)\b",
     re.IGNORECASE)
 # "passing ``keep_empty=True`` to `.backend_pdf.PdfPages`": PdfPages.keep_empty.
 # Not advice: "Instead pass ``chunked=True`` to", "unless user passes ``utc=True``"
 _PASSING_KW = re.compile(
-    r"\b(?:passing|ability\s+to\s+pass)\s+((?:`{1,2}[a-zA-Z_]\w*=[^`]*`{1,2}\s*(?:,|\band\b|\bor\b)?\s*)+?)"
+    r"\b(?:passing|ability\s+to\s+pass)\s+((?:`{1,2}[a-zA-Z_]\w*=[^`]*`{1,2}(?:\s*(?:,|\band\b|\bor\b))?\s*)+?)"
     r"(?:to|into)\b", re.IGNORECASE)
+# "Deprecated ``axis=1`` in :meth:`DataFrame.ewm`", "Deprecate
+# ``npartitions="auto"`` for ``set_index``": a keyword argument by its form.
+# "Deprecate ``convert_dtype`` in ``apply``", "Removed deprecated
+# ``midpoint_epoch`` in ``fold`` function": a lowercase name in a callable
+_KW_VALUE_IN = re.compile(
+    r"\b(?:remov|deprecat|drop|disallow)\w*\s+(?:the\s+)?(?:deprecated\s+)?(?:(?:use|usage)\s+of\s+)?"
+    r"((?:`{1,2}(?:[a-zA-Z_]\w*=[^`]*|[a-z_]\w*)`{1,2}(?:\s*(?:,|\band\b|\bor\b))?\s*)+?)"
+    r"(in(?!\s+favou?r)|of|from|on|for)\s", re.IGNORECASE)
+
+
+_KW_VALUE_LEADS = re.compile(
+    r"^\W*(?:(?:passing|setting)\s+)?((?:`{1,2}[a-zA-Z_]\w*=[^`]*`{1,2}(?:\s*(?:,|\band\b|\bor\b))?\s*)+?)"
+    r"(in(?!\s+favou?r)|of|from|on|for|to)\s", re.IGNORECASE)
+
+
+def _keyword_in(line: str, apis: list[str]):
+    """_KW_VALUE_IN's match when the callables it names are among ``apis``."""
+    m = _KW_VALUE_IN.search(line) or _KW_VALUE_LEADS.search(line)
+    if m is None or (m.group(2).lower() == "for" and "=" not in m.group(1)):
+        return None  # "Deprecated ``x`` for ``y``" may mean in favour of y
+    clauses, _ = _param_clauses(line, m.start(1))
+    owners = [o for _, os in clauses for o in os]
+    return m if any(o in apis or o.rsplit(".", 1)[-1] in apis for o in owners) else None
 # what may stand between a preposition and the owner: "to the private
 # ``get_extra_restriction()``", "in the method `plot`"
 _OWNER_LEAD = (r"(?:the\s+)?(?:(?:undocumented|private|internal)\s+)?"
@@ -614,8 +849,8 @@ _OWNER_LEAD = (r"(?:the\s+)?(?:(?:undocumented|private|internal)\s+)?"
 # a list of parameters, then the callables they belong to: "``names`` and
 # ``dtype`` from :meth:`Index.copy`"
 _PARAMS_TO = re.compile(
-    r"((?:`{1,2}[a-zA-Z_]\w*(?:=[^`]*)?`{1,2}\s*(?:,|&|\band\b|\bor\b)?\s*)+?)"
-    r"(?:from|of|in(?!\s+favou?r)|to|for|into)\s+" + _OWNER_LEAD, re.IGNORECASE)
+    r"((?:`{1,2}[a-zA-Z_]\w*(?:=[^`]*)?`{1,2}(?:\s*(?:,|&|\band\b|\bor\b))?\s*)+?)"
+    r"(?:from|of|in(?!\s+favou?r)|to|for|into|on)\s+" + _OWNER_LEAD, re.IGNORECASE)
 _RENAME_VERB = re.compile(r"\brenam\w*", re.IGNORECASE)
 # "Rename the parameter `base_estimator` to `estimator` in the following
 # classes:": where the renamed parameter is
@@ -683,9 +918,9 @@ _NAMES_BEFORE = re.compile(r"`{1,2}(?:['\u2019]s|\s*(?:,|\band\b|\bor\b|&|/))\s*
 # "``bleach.clean``, ``Cleaner``: the ``tags`` and ``protocols`` arguments":
 # owners, then their parameters
 _OWNERS_PARAMS = re.compile(
-    r"^\W*((?:(?::\w+:|\{\w+\})?`{1,2}[^`]+`{1,2}(?:\(\))?\s*(?:,|/|&|\band\b|\bor\b)?\s*)+?)"
+    r"^\W*((?:(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)(?:\(\))?(?:\s*(?:,|/|&|\band\b|\bor\b))?\s*)+?)"
     r"(?:-|\u2013|\u2014|:)\s+(?:the\s+|its\s+|their\s+)?"
-    r"((?:(?::\w+:|\{\w+\})?`{1,2}[^`]+`{1,2}\s*(?:,|/|&|\band\b|\bor\b)?\s*)+?)"
+    r"((?:(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)(?:\s*(?:,|/|&|\band\b|\bor\b))?\s*)+?)"
     r"(?:option|param|parameter|argument|arg|kwarg|keyword argument|keyword)s?\b", re.IGNORECASE)
 # "``json`` functions no longer take an ``encoding`` parameter": json.encoding
 _NO_LONGER_TAKES = re.compile(
@@ -708,8 +943,9 @@ def _heading_text(lines: list[str], i: int) -> str | None:
         colon if colon and not _continues(lines, i) else None)
     if m:
         return m.group(1)
-    if i + 1 < len(lines) and line.strip() and _RST_UNDERLINE.match(lines[i + 1]) \
-            and not line.lstrip().startswith(("-", "*", "+")):
+    # not a bullet over an underline, but "*canvas* parameter to ``MultiCursor``" is a heading
+    if i + 1 < len(lines) and line.strip() and _RST_UNDERLINE.match(lines[i + 1]) and not _BULLET.match(line) \
+            and not line.lstrip().startswith(("- ", "+ ")):
         return line.strip()
     return None
 
@@ -772,7 +1008,8 @@ def _extract_marked_apis(line: str) -> list[str]:
     if not apis:
         apis = [a.rstrip("()").strip(".") for a in _API_DOTTED.findall(line)]
     # skip things that are clearly not APIs: versions, file names, urls
-    return [a for a in apis if a and not re.match(r"^v?\d", a) and a not in ("None", "True", "False")
+    # (nor ``_``: "name starting with ``_``" is about names, not one)
+    return [a for a in apis if a.strip("_") and not re.match(r"^v?\d", a) and a not in ("None", "True", "False")
             and not re.search(r"\.(py|pyi|pyx|pxd|h|hpp|cpp|txt|md|rst|cfg|ini|toml|lock|json|yml|yaml|html|ipynb)$", a)
             # "e.g.", "i.e.", "Py2.x": prose, not names
             and a.lower() not in ("e.g", "i.e", "etc", "vs", "cf") and not re.search(r"\d\.x$", a, re.IGNORECASE)]
@@ -924,6 +1161,8 @@ def _items(text: str, default_section: str | None = None) -> list[tuple[str | No
     cur_section: str | None = None
     cur_indent: int | None = None  # indent of the bullet that started the item
     table_borders = 0
+    table_col2 = 0                     # where a reST table's second column starts
+    table_row: list = []               # the row being read: [kind, old, new]
     table_kind: str | None = None      # what a reST table's header row says
     table_header = ""
     para_indent = 0                    # indent of the paragraph being read
@@ -952,6 +1191,10 @@ def _items(text: str, default_section: str | None = None) -> list[tuple[str | No
     # whether the current paragraph goes on with the item before the code it
     # follows: "For example <code> should become: <code>"
     goes_on = [False]
+    # a heading that names APIs, until an item follows it. Matplotlib writes
+    # "``num2julian``, ``julian2num`` and ``JULIAN_OFFSET``" over "... of the
+    # `.dates` module are removed": the paragraph finishes the heading
+    named_heading: list[str | None] = [None]
 
     def flush():
         if cur:
@@ -967,10 +1210,12 @@ def _items(text: str, default_section: str | None = None) -> list[tuple[str | No
                     text += _CTX + parents[-1][1]
                 out.append((cur_section, text))
             cur.clear()
+            named_heading[0] = None
         goes_on[0] = False
 
     skip_next = False
     code_before = follows_code = False  # code left out since the last line with text
+    points_back_at = -1  # a "These methods are:" line kept with the text above it
     for i, raw in enumerate(lines):
         if skip_next:
             skip_next = False
@@ -981,9 +1226,16 @@ def _items(text: str, default_section: str | None = None) -> list[tuple[str | No
             follows_code, code_before = code_before, False
         if _TABLE_BORDER.match(raw):
             flush()
+            if table_row:
+                item = _table_row_item(table_row[1], table_row[2], table_row[0], table_header)
+                if item:
+                    out.append((table_row[0], item))
+                table_row = []
+            cols_at = re.match(r"\s*\S+\s+", raw)
+            table_col2 = cols_at.end() if cols_at else 0
             table_borders += 1
             continue
-        heading = None if _in_table(table_borders) else _heading_text(lines, i)
+        heading = None if _in_table(table_borders) or i == points_back_at else _heading_text(lines, i)
         if heading is not None:
             flush()
             parents.clear()
@@ -1002,6 +1254,7 @@ def _items(text: str, default_section: str | None = None) -> list[tuple[str | No
                 level = (stack[-1][0] + 1) if stack else 1
             while stack and stack[-1][0] >= level:
                 stack.pop()
+            named_heading[0] = heading if "`" in heading else None
             kind = _section_kind(heading)
             if kind == "benign" and section() in ("removed", "deprecated"):
                 # "Miscellaneous" under "Features deprecated in 3.0" is still
@@ -1016,12 +1269,19 @@ def _items(text: str, default_section: str | None = None) -> list[tuple[str | No
             row = raw.strip()
             if row and table_borders % 3 == 1:
                 table_kind, table_header = _section_kind(row), row
+            elif row and table_row and table_col2 and not raw[:table_col2].strip():
+                # a wrapped cell: the first column is blank, so the text
+                # goes on with the row above ("``ImageCms.versions()`` |
+                # :py:func:`PIL.features.version_module` with" / "| ``feature=...``")
+                table_row[2] = f"{table_row[2]} {row}".strip()
             elif row:
+                if table_row:
+                    item = _table_row_item(table_row[1], table_row[2], table_row[0], table_header)
+                    if item:
+                        out.append((table_row[0], item))
                 cols = re.split(r"\s{2,}", row, maxsplit=1)
                 kind = table_kind if table_kind in ("removed", "deprecated") else section()
-                item = _table_row_item(cols[0], cols[1] if len(cols) > 1 else "", kind, table_header)
-                if item:
-                    out.append((kind, item))
+                table_row = [kind, cols[0], cols[1] if len(cols) > 1 else ""]
             continue
         md_row = _MD_TABLE_ROW.match(raw)
         if md_row:
@@ -1065,6 +1325,9 @@ def _items(text: str, default_section: str | None = None) -> list[tuple[str | No
             if cur and cur_indent is None and nb and len(nb.group(1)) >= para_indent \
                     and _introduces_list(cur) and not any(k in code_at for k in range(i, j)):
                 continue  # "The following settings were removed:" and its list
+            if cur and j < len(lines) and _points_back(lines, i, j, cur_indent, para_indent, code_at):
+                points_back_at = j
+                continue  # "...in a number of methods." / "These methods are:" / the list
             flush()
             continue
         if _RST_UNDERLINE.match(raw):
@@ -1111,6 +1374,10 @@ def _items(text: str, default_section: str | None = None) -> list[tuple[str | No
                         parents[-1][2] is not None and para_indent <= parents[-1][2][0])):
                     parents.pop()
                 goes_on[0] = follows_code and bool(_GOES_ON.match(raw.strip()))
+                dots = re.match(r"(?:\.\.\.|\u2026)\s*", raw.strip())
+                if dots and named_heading[0]:
+                    cur.append(f"{named_heading[0]} {raw.strip()[dots.end():]}")
+                    continue
             cur.append(raw.strip())
     flush()
     return out
@@ -1148,6 +1415,31 @@ def _introduces_list(parts: list[str]) -> bool:
     return text.endswith(":")
 
 
+# "These methods are:", "This includes:", "The functions in question are:":
+# a line that points back at the text above it and on to the list below
+_POINTS_BACK = re.compile(
+    r"^\s*(?:(?:this|these|those|they|it|which)\s+(?:also\s+)?(?:includes?|are|were|is|was)|"
+    r"(?:these|those|the)\s+(?:affected\s+)?[a-z]+(?:\s+in\s+question)?\s+(?:are|were|include))\s*:\s*$",
+    re.IGNORECASE)
+
+
+def _points_back(lines: list[str], blank: int, j: int, item_indent: int | None, para_indent: int,
+                 code_at: set[int]) -> bool:
+    """After a blank line, is lines[j] a "These methods are:" that belongs
+    to the item above it (it says what the list is) rather than a heading
+    over the list? Pandas writes "Deprecated the automatic downcasting ...
+    in a number of methods.", a blank line, "These methods are:", the list."""
+    if not _POINTS_BACK.match(lines[j]):
+        return False
+    indent = len(lines[j]) - len(lines[j].lstrip())
+    # under a bullet, the line must be the bullet's own text
+    if (indent <= item_indent) if item_indent is not None else (indent < para_indent):
+        return False
+    after = next((k for k in range(j + 1, len(lines)) if lines[k].strip()), len(lines))
+    return after < len(lines) and bool(_BULLET.match(lines[after])) \
+        and not any(k in code_at for k in range(blank, after))
+
+
 _LEADING_REFS = re.compile(
     r"^\s*(?:(?:`#\d+\s*<[^>]*>`_|:(?:issue|pr|ghissue|bpo|user|cve):`[^`]*`|#\d+)\s*[,:]?\s*)+")
 _LIST_IS_WHAT_CHANGED = re.compile(
@@ -1156,13 +1448,14 @@ _LIST_IS_WHAT_CHANGED = re.compile(
 # "The ``is_dst`` argument is removed from:", "Passing a ``spider`` argument
 # to the following methods is deprecated:": a parameter of each listed API
 _LISTED_PARAM = re.compile(
-    r"`{1,2}([a-zA-Z_]\w*)`{1,2}\s+(?:option|param|parameter|argument|arg|kwarg|keyword argument|keyword)s?\b|"
-    r"\b(?:option|param|parameter|argument|arg|kwarg|keyword argument|keyword)s?\s+`{1,2}([a-zA-Z_]\w*)`{1,2}",
-    re.IGNORECASE)
+    r"`{1,2}([a-zA-Z_]\w*)`{1,2}\s+(?:option|param|parameter|argument|arg|kwarg|keyword argument|keyword|"
+    r"(?:fitted\s+)?attribute)s?\b|"
+    r"\b(?:option|param|parameter|argument|arg|kwarg|keyword argument|keyword|(?:fitted\s+)?attribute)s?\s+"
+    r"`{1,2}([a-zA-Z_]\w*)`{1,2}", re.IGNORECASE)
 
 
 _LEADING_NAMES = re.compile(
-    r"^\W*?((?:(?::\w+:|\{\w+\})?`{1,2}[^`]+`{1,2}(?:\(\))?(?:\s*(?:,|/|&|\band\b|\bor\b)\s*)*)+)")
+    r"^\W*?((?:(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)(?:\(\))?(?:\s*(?:,|/|&|\band\b|\bor\b)\s*)*)+)")
 
 
 def _leading_apis(line: str) -> list[str]:
@@ -1202,7 +1495,11 @@ _CATEGORY_CHANGED = re.compile(
     r"previously|formerly|already)\s+)*"
     r"(?:[\w-]+\s+)?(?:functions|methods|classes|modules|attributes|members|names|apis|parameters|arguments|"
     r"options|settings|properties|aliases|constants|features|types|objects|keywords|hooks|fields|commands|"
-    r"decorators|exceptions|warnings|functionality)\s+(?:(?:that\s+)?(?:have|has)\s+been\s+|"
+    r"decorators|exceptions|warnings|functionality)"
+    # "Four methods of the ``ndarray.ctypes`` object have been deprecated"
+    r"(?:\s+(?:of|in|on|from)\s+(?:the\s+)?(?::\w+:|\{\w+\})?`{1,2}[^`]+`{1,2}"
+    r"(?:\s+(?:object|class|module|package|namespace|type))?)?"
+    r"\s+(?:(?:that\s+)?(?:have|has)\s+been\s+|"
     r"(?:that\s+)?(?:were|are|is|was)\s+(?:now\s+)?)?(?:remov|deprecat|renam|drop|delet|expir|mov)", re.IGNORECASE)
 # the list is what something happens in or to: "deprecated in these
 # functions", "passing a ``spider`` argument to the following methods",
@@ -1231,12 +1528,27 @@ _LIST_IS_EXAMPLES = re.compile(
     re.IGNORECASE)
 
 
+# "These methods are:", "The functions in question are:": the list is what
+# an earlier sentence spoke of ("... downcasting in a number of methods.")
+_LIST_IS_THOSE = re.compile(
+    r"^\W*(?:these|those|the)\s+(?:affected\s+)?([a-z]+)(?:\s+in\s+question)?\s+(?:are|were|include)\s*:?\s*$",
+    re.IGNORECASE)
+
+
 def _list_sentence(parent: str) -> str:
     """The sentence of a list's parent that says what its items are: the
-    last one, or the one before a bare "This includes:"."""
+    last one, the one before a bare "This includes:", or the one a "These
+    methods are:" points back to (the last that speaks of methods)."""
     sents = _sentences(_LEADING_REFS.sub("", parent))
     if len(sents) > 1 and _LIST_IS_EXAMPLES.match(sents[-1]):
         return sents[-2]
+    those = _LIST_IS_THOSE.match(sents[-1]) if len(sents) > 1 else None
+    if those:
+        noun = those.group(1).lower()
+        stem = noun[:-2] if noun.endswith(("sses", "xes", "ches", "shes")) else \
+            noun[:-1] if noun.endswith("s") and not noun.endswith("ss") else noun
+        spoken_of = re.compile(rf"\b{re.escape(stem)}(?:e?s)?\b", re.IGNORECASE)
+        return next((s for s in reversed(sents[:-1]) if spoken_of.search(s)), sents[-2])
     return sents[-1]
 
 
@@ -1280,7 +1592,7 @@ def _kind_of(text: str):
 
 # words in code spans are names, not verbs: "column names such as ``add``,
 # ``remove``" removes nothing
-_CODE_SPAN = re.compile(r"(?::\w+:|\{\w+\})?`{1,2}[^`]+`{1,2}")
+_CODE_SPAN = re.compile(r"(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)")
 # SQLAlchemy/Mako-style category tags: "**[sql] [usecase]** ..."
 _TAGS = re.compile(r"^\W*?(?:\*\*)?((?:\[[\w ]+\]\s*)+)(?:\*\*)?\s*")
 _BENIGN_TAGS = {"feature", "usecase", "bug", "performance", "typing", "tests", "misc",
@@ -1336,7 +1648,9 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
             section = _tags_kind(names)
     if _looks_like_code(line):
         return []
-    kind, conf = _kind_of(_prose(line))
+    # "Fixed a regression in :class:`TSNE` where it no longer supported
+    # metrics ...": what the bug did, which the fix undoes
+    kind, conf = _kind_of(_prose(_BUG_CLAUSE.sub(" ", line, count=1)))
     context = None
     parent_words = len(_TRAILING_REFS.sub("", parent).split())
     # a list's introduction ("The following ... are removed:") is about its
@@ -1440,6 +1754,18 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
         if not apis:
             conf = "low"
 
+    if _UNDONE.search(line):
+        # "Reverted deprecation of ``fill_method=None`` in ...", "Match
+        # ``pandas`` reverting ``apply`` deprecation": nothing changes
+        return []
+    if _TYPE_CHANGE.search(line):
+        # "Replace attribute ``named_steps`` ``dict`` to :class:`utils.Bunch`":
+        # what the attribute holds changes, the attribute stays
+        conf = "low"
+    if _PROPOSED.search(re.sub(r"https?://\S+", " ", line)):  # (not "slep009/proposal.html")
+        # "A current PDEP proposes the deprecation and removal of the
+        # keywords ``inplace`` and ``copy``": not decided yet
+        conf = "low"
     if _CONDITIONAL.match(_prose(line)):
         # "If only a name is passed to ``option()``, Click suggests...": what
         # happens under a condition, not a change to every use of the API
@@ -1450,9 +1776,13 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
     targets = [a for a in apis if a != replacement] or (apis[:1] if apis else ["unknown"])
     if repl and _qualified(line, repl):
         replacement = None  # advice ("use X with a float dtype"), not a drop-in
-    lead_params = _OWNERS_PARAMS.match(line)
-    param_of = None if lead_params else _param_of(line)
-    kw_from = None if (param_of or lead_params) else (_KEYWORD_FROM.search(line) or _PASSING_KW.search(line))
+    # "Not passing a *container* argument to `.BboxBase.anchored` is now
+    # deprecated": the calls that leave it out, which no parameter names
+    not_passing = _NOT_PASSING.search(line)
+    lead_params = None if not_passing else _OWNERS_PARAMS.match(line)
+    param_of = None if lead_params or not_passing else _param_of(line)
+    kw_from = None if (param_of or lead_params or not_passing) else (
+        _KEYWORD_FROM.search(line) or _PASSING_KW.search(line) or _keyword_in(line, apis))
     if lead_params:
         # ":hook:`pytest_ignore_collect` - the ``path`` parameter";
         # "``bleach.clean``, ``Cleaner``: the ``tags`` and ``protocols`` arguments"
@@ -1464,6 +1794,8 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
         # "The ``kind`` argument to ``sort`` and ``argsort``": both
         owners = [param_of.group(2)]
         params = [param_of.group(1)]
+        if isinstance(param_of, _ParamOf) and param_of.owner_at is not None:
+            owners = [*_run_before(line, param_of.owner_at)[1], *owners]
         if isinstance(param_of, re.Match):
             owners += _span_run(line, param_of.end())
             # "Passing the `condition`, `x`, and `y` parameters to `where`":
@@ -1471,7 +1803,8 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
             first, before = _run_before(line, param_of.start())
             params = [*before, *params]
             end = _run_end(line, param_of.end())
-            if _is_subject(f"{line[:first]}``members``{line[end:]}", "members"):
+            collapsed = f"{line[:first]}``members``{line[end:]}"
+            if _is_subject(collapsed, "members") or _main_verb_changes(collapsed, first + len("``members``")):
                 subjects.update(params)
         # "of undocumented ``ModelAdmin.log_addition()``, ``log_change()``":
         # a bare owner listed after a dotted one lives beside it
@@ -1485,7 +1818,7 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
         if isinstance(param_of, re.Match):
             for names_text, holders_found, owners_named, _, tail in _all_members_of(line):
                 holders = [h.rstrip("()") for h in holders_found]
-                names_here = [a for a in _extract_apis(names_text) if a not in holders]
+                names_here = [a for a in _extract_apis(_ASIDE.sub(" ", names_text)) if a not in holders]
                 if not owners_named:
                     continue
                 if tail <= param_of.start():
@@ -1531,8 +1864,9 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
             targets = list(dict.fromkeys([*named_first, *with_params]))
             # passing ``x=...`` is what changes; the clauses are one subject
             collapsed = f"{line[:kw_from.start(1)]}``members`` {line[max(clauses_end, kw_from.end(1)):]}"
-            if kw_from.re is _PASSING_KW or _is_subject(collapsed, "members"):
+            if kw_from.re is not _KEYWORD_FROM or _is_subject(collapsed, "members"):
                 subjects.update(params)
+    holders_only: set[str] = set()  # named only as where something changed
     owner = None if (param_of or kw_from or lead_params) else _PARAM_OWNER.search(line)
     if owner and _NAMES_BEFORE.search(line[:owner.start()]):
         # "``samesite`` and ``secure`` options": the names are the options;
@@ -1557,6 +1891,14 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
             targets = [m if "." in m else f"{o}.{m}" for o in owners_ for m in members]
         elif re.search(r"`\*{1,2}\w+`", line[:from_owners.start()]):
             return []
+        else:
+            # "Support for seven data type string aliases has been removed
+            # from ``np.dtype``": something about np.dtype went, not np.dtype.
+            # Unless the note says so elsewhere: "The ``mpl_toolkits.axes_grid``
+            # module has been removed. All functionality from ``mpl_toolkits.axes_grid`` ..."
+            in_from = [a for f in _FROM_OWNERS.finditer(line) for a in _extract_apis(f.group(1))]
+            mentioned = _extract_apis(line)
+            holders_only.update(o for o in owners_ if mentioned.count(o) == in_from.count(o))
     phrases = [] if (param_of or kw_from or owner or from_owners or lead_params) else _all_members_of(line)
     members_of = phrases[0] if phrases else None
     if phrases:
@@ -1570,14 +1912,18 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
         all_holders: list[str] = []
         for names_text, holders_found, owners_named, _, _ in phrases:
             holders = [h.rstrip("()") for h in holders_found]
-            names_here = [a for a in _extract_apis(names_text) if a not in holders]
+            names_here = [a for a in _extract_apis(_ASIDE.sub(" ", names_text)) if a not in holders]
             member_names += names_here
             all_holders += holders
             for name in names_here:
                 for h in (holders if owners_named else []) or [""]:
                     typed = "." in h or h[:1].isupper()
                     composed.append(name if "." in name or not typed else f"{h}.{name}")
-        others = [a for a in targets if a not in all_holders and a not in member_names]
+        # (and what else a phrase names is part of it: "the attribute ``a``
+        # to ``b`` in ``X``" renames a to b)
+        in_phrases = {a for _, _, _, start, tail in phrases for a in _extract_apis(line[start:tail])}
+        others = [a for a in targets if a not in all_holders and a not in member_names and a not in in_phrases
+                  and not (a.startswith("__") and a.endswith("__"))]
         targets = list(dict.fromkeys(composed)) + others or ["unknown"]
         # each phrase is one subject however long its lists: "The ``a``,
         # ``b`` and ``c`` methods of ``X`` and ``Y`` (and ...) are deprecated"
@@ -1586,7 +1932,10 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
             collapsed += f"{line[pos:start]}``members``"
             pos = tail
         collapsed += re.sub(r"^(?:\\s)?\s*(?:\([^()]*\))?", " ", line[pos:])
-        if _is_subject(collapsed, "members"):
+        if _is_subject(collapsed, "members") or _main_verb_changes(collapsed, collapsed.find("``members``") + 11) \
+                or (section in ("removed", "deprecated") and _FOLLOWING.match(line)):
+            # (under "Removals", "The following methods of `.RendererCairo`:
+            # ``set_ctx_from_surface`` and ``set_width_height``" lists them)
             subjects = {a.rsplit(".", 1)[-1] for a in member_names}
     # "Import it from ``jsonschema.protocols.Validator`` instead" names where
     # the API lives now, not what changes
@@ -1624,6 +1973,17 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
     excepted = [a.rsplit(".", 1)[-1] for a in _extract_apis(_clause_after(line, exc))] if exc else []
     if excepted:
         targets = [a for a in targets if a.rsplit(".", 1)[-1] not in excepted] or targets
+    if _CALL_STYLE.search(line):
+        # "Disallow passing non-keyword arguments to :func:`read_excel` except
+        # ``io`` and ``sheet_name``" excepts parameters, which stay positional,
+        # not members of read_excel. "Arguments other than ``renderer`` to
+        # ``get_tightbbox``": only the names right after the phrase
+        gap = re.match(r"\s*", line[exc.end():]) if exc else None
+        still = _SPAN.match(line, exc.end() + gap.end()) if exc and gap else None
+        if still:
+            kept = {a.rsplit(".", 1)[-1] for a in [*_extract_apis(still.group(0)), *_span_run(line, still.end())]}
+            targets = [a for a in targets if a not in kept] or targets
+        excepted = []
     if listed is not None and intro is not None:
         # only the item's own names, not its parent's: "The ``is_dst``
         # argument is removed from: ``make_aware()``" is make_aware's is_dst
@@ -1651,6 +2011,8 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
         # what its explanation says is gone goes too: "`field`: this argument
         # used to be a `ModelField` object, which ... no longer exists"
         targets += [a for a in apis if a not in targets and a not in lead_apis and _gone(line, a)]
+    # "This does not affect the *cmp* argument to `attr.s`": attr.s stays
+    targets = [a for a in targets if not _said_unaffected(line, a)] or targets
     if kind == "removed" and _FUTURE_REMOVAL.search(line) and re.search(r"\bdeprecat", line, re.IGNORECASE):
         # "Deprecates X in 1.0 and it will be removed in 1.2": a notice of a
         # removal to come, not a removal in this release
@@ -1671,18 +2033,30 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
             if start <= m.start() < pos:
                 scheduled_apis = {a.rsplit(".", 1)[-1] for a in _extract_apis(sent)}
                 break
+    values = _named_values(line)
+    doing = _doing_something(line)
     seen = set()
     entries = []
-    for api in targets[:8]:
+    for api in targets[:32]:
         if api in seen:
             continue
         seen.add(api)
         c = conf
-        if api != "unknown" and api.rsplit(".", 1)[-1] not in leads and _ways_of(line, api.rsplit(".", 1)[-1]):
+        if not_passing or api in holders_only or _holds_unnamed(line, api) or _of_some(line, api) \
+                or api in values or api in doing or _only_keyed(line, api):
+            c = "low"
+        elif api != "unknown" and api.rsplit(".", 1)[-1] not in leads and _ways_of(line, api.rsplit(".", 1)[-1]):
             c = "low"  # "Legacy forms of ``select`` removed": how it was called, not select
+        elif api != "unknown" and kind in ("removed", "changed", "deprecated", "renamed") and _BEHAVIOUR.search(line) \
+                and api.rsplit(".", 1)[-1] not in subjects and not _is_subject(line, _as_written(line, api)) \
+                and not _signature_change(line, api.rsplit(".", 1)[-1]):
+            # "`scipy.spatial.distance` now enforces that the input vectors
+            # are one-dimensional", in a list of expired deprecations: it
+            # behaves differently, it didn't go
+            c = "low"
         elif api != "unknown" and kind in ("removed", "changed", "deprecated", "renamed") \
                 and (context is None or leads) and api.rsplit(".", 1)[-1] not in leads | subjects \
-                and not _is_subject(line, api.rsplit(".", 1)[-1]) \
+                and not _is_subject(line, _as_written(line, api)) \
                 and not _signature_change(line, api.rsplit(".", 1)[-1]) \
                 and not (section in ("removed", "deprecated") and _leads_with(line, api)):
             # the item mentions the API but isn't about removing it
@@ -1703,7 +2077,7 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
 # "``X`` is deprecated", "The ``cookie_jar`` attribute", "Remove ``detect_utf_encoding``, ..."
 _OPENING_NAMES = re.compile(
     r"^\W*(?:(?:the|a|an)\s+|(?:remov|deprecat|drop)\w*\s+(?:the\s+)?(?:deprecated\s+)?)?"
-    r"((?:(?::\w+:|\{\w+\})?`{1,2}[^`]+`{1,2}(?:\(\))?(?:\s*(?:,|/|&|\band\b|\bor\b)\s*)*)+)", re.IGNORECASE)
+    r"((?:(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)(?:\(\))?(?:\s*(?:,|/|&|\band\b|\bor\b)\s*)*)+)", re.IGNORECASE)
 
 
 def _siblings(line: str, dotted: list[str]) -> dict[str, str]:
@@ -1734,7 +2108,7 @@ def _siblings(line: str, dotted: list[str]) -> dict[str, str]:
 
 # the item opens with a list of marked names: ``a.b.c()``, ``d()``, and ``e()``
 _LISTED_AFTER_FIRST = re.compile(
-    r"^\W*(?::\w+:|\{\w+\})?`{1,2}[^`]+`{1,2}(?:\s*,\s*(?:and\s+|or\s+)?(?::\w+:|\{\w+\})?`{1,2}[^`]+`{1,2})+"
+    r"^\W*(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)(?:\s*,\s*(?:and\s+|or\s+)?(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`))+"
     r"\s*,?\s*(?:and|or)?\s*(?::\w+:|\{\w+\})?`{0,2}")
 _EXCEPT = re.compile(r"\b(?:except(?:\s+for)?|other\s+than|apart\s+from)\b", re.IGNORECASE)
 _IMPORT_FROM = re.compile(
@@ -1769,13 +2143,115 @@ def _leads_with(line: str, api: str) -> bool:
     # not a sentence about the API ("``connect`` takes a Config object")
     # ':' is out ("``read_csv``: ... now raises" describes a behaviour change),
     # and so is a bare name with nothing after it (it says nothing)
-    m = re.match(r"\s*(?::\w+:|\{\w+\})?`{0,2}~?\.?([a-zA-Z_][\w.]*)(?:\(\))?`{0,2}\s*[;,\u2014-]\s*\S", line)
-    return m is not None and m.group(1) in (api, api.rsplit(".", 1)[-1])
+    m = re.match(r"\s*(?::\w+:|\{\w+\})?`{0,2}~?\.?([a-zA-Z_][\w.]*)(?:\(\))?`{0,2}\s*([;,\u2014-])\s*\S", line)
+    if m is None:
+        return False
+    ours = (api, api.rsplit(".", 1)[-1])
+    if m.group(2) != ",":
+        return m.group(1) in ours
+    # "``get_cmap``, ``register_cmap``" lists; ":meth:`DataFrame.values`,
+    # :meth:`DataFrame.xs` ... no longer silently consolidate" is a sentence
+    # about them, and its verb says what changed. Every name of the run
+    # leads it, not only the first
+    pos, names = m.start(2), [m.group(1)]
+    while more := _LISTED_NEXT.match(line, pos):
+        names += _extract_apis(more.group(0))
+        pos = more.end()
+    if not set(ours) & set(names):
+        return False
+    if _LISTING_ENDS.match(line, pos):
+        return True
+    # "``np.geterrobj``, ``np.seterrobj`` and the related ufunc keyword
+    # argument ``extobj=`` have been removed": its clause says they went
+    clause = re.split(r"[.;](?:\s|$)", line[pos:], maxsplit=1)[0]
+    return _kind_of(_prose(clause))[0] is not None and not _BEHAVIOUR.search(clause) \
+        and not _REFUSES_SOME.match(clause)
+
+
+# ":func:`read_excel`, :func:`read_json`, ... no longer accept raw string or
+# byte representation of the data": they refuse some input and stay, as
+# "``read_json`` no longer accepts raw strings" does (see _changed_after).
+# Not "no longer accept positional arguments", which is how every call is made
+_REFUSES_SOME = re.compile(
+    r"\s*(?:now\s+)?(?:no\s+longer|(?:do|does)\s+not|don't|doesn't|cannot|can't|can\s+no\s+longer)\s+"
+    r"(?:supports?|accepts?|takes?|allows?|handles?)\s+"
+    r"(?!(?:any\s+)?(?:positional|non-keyword)\s+(?:arguments?|args?|parameters?)\b)", re.IGNORECASE)
+
+
+_LISTED_NEXT = re.compile(r"\s*(?:,|\band\b|\bor\b|&|/)\s*(?:(?:and|or)\s+)?"
+                          r"(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)(?:\(\))?", re.IGNORECASE)
+_LISTING_ENDS = re.compile(r"\s*(?:$|[;:\u2014(]|-\s|\.(?:\s|$)|,?\s*(?:use|see|replaced|instead|in\s+favou?r)\b|"
+                           # "``FigureCanvasBase.resize``, which has no effect; use ..."
+                           r",\s*(?:which|whose)\b)", re.IGNORECASE)
 
 
 def _is_subject(line: str, name: str) -> bool:
     """Is ``name`` what the item removes/deprecates/renames, rather than
     something it merely mentions?"""
+    # what only a relative clause names isn't the subject: in
+    # "``rcParams["x"]``, which controlled the orientation of ``boxplot``, is
+    # deprecated" the verb is the parameter's. (A clause about the name
+    # itself stays: "a `ModelField` object, which ... no longer exists")
+    outside = _RELATIVE_CLAUSE.sub(",", line)
+    if outside != line and not _rx(rf"(?<![\w\"']){re.escape(name)}(?!\w)").search(outside):
+        return False
+    act = _ACTION_OPENING.match(line)
+    if act and (act.group(1) or "").lower() not in _NOT_ACTIONS \
+            and not any(re.match(_CHANGE_VERB, g, re.IGNORECASE) for g in act.groups() if g):
+        # "Subtracting a :class:`Timedelta` from a :class:`.Day` is no longer
+        # supported", "Support for metrics ... in :class:`NearestNeighbors`
+        # is deprecated": the names in the phrase take part in what changed.
+        # Only "Using ``X``" straight on is a change to X itself, and
+        # "Support for ``X``" is X
+        verb = _phrase_end(line, act.end())
+        stop = verb.start() if verb else len(line)
+        doing = {g.lower() for g in act.groups() if g}
+        first = _SPAN.search(line, act.end()) if doing & (_USES | {"passing"}) else None
+        case = _CONDITION.match(line, _run_end(line, first.end())) if first else None
+        if case:
+            # "Using ``fftn`` ... with the ``s`` parameter set to ... and the
+            # ``axes`` parameter set to ``None`` has been deprecated": the
+            # case's names are part of it, up to what changes
+            change = re.compile(r"\b" + _CHANGE_VERB, re.IGNORECASE).search(line, case.end())
+            if _rx(r"(?::\w+:|\{\w+\})?`{1,2}~?\.?@?(?:[\w.]*\.)?" + _as_name(name) + r"(?:\(\))?`{1,2}").search(
+                    line, case.end(), change.start() if change else len(line)):
+                return False
+        place = _rx(r"(?::\w+:|\{\w+\})?`{1,2}~?\.?@?(?:[\w.]*\.)?" + _as_name(name) + r"(?:\(\))?`{1,2}"
+                    ).search(line, 0, stop)
+        if place and place.start() >= act.start():
+            between = line[act.end():place.start()]
+            doing = {g.lower() for g in act.groups() if g}
+            if not doing:
+                return re.fullmatch(r"\s*(?:the\s+)?(?:(?!\w+ing\b)\w+\s+)?", between, re.IGNORECASE) is not None \
+                    and _changed_after(line, name)
+            first_named = _RUN_SO_FAR.fullmatch(between) is not None
+            if first_named and "passing" in doing:
+                # "Passing the `condition`, `x`, and `y` parameters to
+                # `jax.numpy.where` by keyword": what is passed. Not
+                # "Passing ``datetime64`` values with resolution other than
+                # ...", "Passing ``nanoseconds`` greater than 999": some values
+                return _PASSED.match(line, _run_end(line, place.end())) is not None
+            if first_named and doing & _USES:
+                rest = line[_run_end(line, place.end()):]
+                return not _CONDITION.match(rest) \
+                    and re.match(r"[^.;]*\b" + _CHANGE_VERB, rest, re.IGNORECASE) is not None
+            # "Passing the instance using the `inst` keyword argument is deprecated"
+            return _changed_using(line, name)
+    return _changed_before(line, name) or _changed_after(line, name) or _changed_using(line, name)
+
+
+# The patterns below are built around one name. Each is compiled the first
+# time a name needs it (one long changelog has a thousand names), and only
+# for a line that has the words it starts from.
+_BEFORE_VERB = re.compile(r"(?:" + _CHANGE_VERB + r"|no\s+longer\s+(?:support|accept|take|export|provid)\w*)\b",
+                          re.IGNORECASE)
+_AFTER_VERB = re.compile(_CHANGE_VERB + r"|no\s+longer\s", re.IGNORECASE)
+_USING_VERB = re.compile(r"\b(?:using|calling|accessing|importing|instantiating|creating)\s", re.IGNORECASE)
+
+
+@lru_cache(maxsize=4096)
+def _as_name(name: str) -> str:
+    """``name`` as _is_subject's patterns look for it."""
     n = re.escape(name)
     if name.isalpha() and name.islower():
         # an ordinary word ("the same name multiple times is deprecated")
@@ -1784,60 +2260,259 @@ def _is_subject(line: str, name: str) -> bool:
     # names are case-sensitive ("connections removed" isn't Connection), and
     # the head of a dotted name is not the name: "``Text.get_prop_tup`` is
     # removed" keeps Text
-    n = rf"(?-i:{n})(?!\.\w)"
-    # "no longer supports ``x``": x goes, not what no longer supports it
-    before = re.compile(r"(?:" + _CHANGE_VERB + r"|no\s+longer\s+(?:support|accept|take|export|provid)\w*)"
-                        r"\b(?:\s+\S+){0,3}?\s+\S*" + n + r"\b", re.IGNORECASE)
-    # "``x`` is no longer supported", "``x`` no longer exists"; not "`Field`
-    # no longer supports arbitrary keyword arguments", which keeps Field
-    # (but "``@pytest.fixture`` no longer supports positional arguments":
-    # calling it that way breaks, and only those calls are matched)
-    after = re.compile(r"\b" + n + r"\S*(?:\s+\S+){0,6}?\s+(?:\S+\s+)?(?:" + _CHANGE_VERB +
-                       r"|no\s+longer\s+(?:supported|available|accepted|exists?|exported|importable|provided|"
-                       r"works?|usable)|no\s+longer\s+(?:supports?|accepts?|takes?|allows?)\s+(?:any\s+)?"
-                       r"positional\s+(?:arguments?|args?|parameters?))\b", re.IGNORECASE)
-    # "Using the `Hub` directly ... has been deprecated"
-    using = re.compile(r"\b(?:using|calling|accessing|importing|instantiating|subclassing|creating)\s+"
-                       r"(?:the\s+|an?\s+)?(?::\w+:|\{\w+\})?`{1,2}~?\.?@?(?:[\w.]*\.)?" + n + r"(?:\(\))?`{1,2}"
-                       # not under a condition: "Calling ``f`` with an empty *offsets*"
-                       r"(?!\s+(?:with|without|when|on|in|for|from|by|as|to|if|after|before)\b)"
-                       r"[^.;]*\b" + _CHANGE_VERB, re.IGNORECASE)
-    return bool(before.search(line) or after.search(line) or using.search(line))
+    # nor is a glob of it ("``matplotlib.tri.*`` submodules"), nor a longer
+    # name it starts ("``HTTPConnection.request_chunked()``" is not request)
+    return rf"(?-i:{n})(?!\w|\.[\w*])"
+
+
+def _changed_before(line: str, name: str) -> bool:
+    """"no longer supports ``x``": x goes, not what no longer supports it,
+    and every name of the run it opens: "Deprecated the methods
+    :meth:`Series.bool` and :meth:`DataFrame.bool`"."""
+    return _BEFORE_VERB.search(line) is not None and _rx(
+        r"(?:" + _CHANGE_VERB + r"|no\s+longer\s+(?:support|accept|take|export|provid)\w*)"
+        r"\b" + _LEAD_IN + r"\s+" + _EARLIER_IN_RUN + r"\S*" + _as_name(name) + r"\b",
+        re.IGNORECASE).search(line) is not None
+
+
+# a word of the same sentence: "``getformat``. Additionally, the ``.A`` and
+# ``.H`` attributes were deprecated" deprecates A and H, not getformat
+_WORD = r"(?:[^\s.]|\.(?!\s+(?-i:[A-Z])))+"
+
+
+def _changed_after(line: str, name: str) -> bool:
+    """"``x`` is no longer supported", "``x`` no longer exists"; not "`Field`
+    no longer supports arbitrary keyword arguments", which keeps Field (but
+    "``@pytest.fixture`` no longer supports positional arguments": calling it
+    that way breaks, and only those calls are matched)."""
+    # (only worth compiling when the name comes before a verb)
+    last = max((m.start() for m in _AFTER_VERB.finditer(line)), default=-1)
+    first = _rx(_as_name(name)).search(line)
+    return first is not None and first.start() < last and _rx(
+        r"\b" + _as_name(name) + rf"(?:{_WORD})?(?:\s+{_WORD}){{0,6}}?\s+(?:{_WORD}\s+)?(?:" + _CHANGE_VERB +
+        r"|no\s+longer\s+(?:supported|available|accepted|exists?|exported|importable|provided|"
+        r"works?|usable)|no\s+longer\s+(?:supports?|accepts?|takes?|allows?)\s+(?:any\s+)?"
+        r"positional\s+(?:arguments?|args?|parameters?))\b", re.IGNORECASE).search(line) is not None
+
+
+def _changed_using(line: str, name: str) -> bool:
+    """"Using the `Hub` directly ... has been deprecated"."""
+    return _USING_VERB.search(line) is not None and _rx(
+        r"\b(?:using|calling|accessing|importing|instantiating|creating)\s+"
+        r"(?:the\s+|an?\s+)?(?::\w+:|\{\w+\})?`{1,2}~?\.?@?(?:[\w.]*\.)?" + _as_name(name) + r"(?:\(\))?`{1,2}"
+        # not under a condition: "Calling ``f`` with an empty *offsets*"
+        r"(?!\s+(?:with|without|when|on|in|for|from|by|as|to|if|after|before)\b)"
+        r"[^.;]*\b" + _CHANGE_VERB, re.IGNORECASE).search(line) is not None
+
+
+# an item about doing something with APIs, or about support for something:
+# "Subtracting a ...", "Calling an axisartist Axes to mean ...", "The
+# support for metrics other than ..."
+_ACTION_OPENING = re.compile(
+    # after any badges: scikit-learn's "|API|", "|Fix|". "The supporting
+    # ``AsgiRequest``" is a thing, not something done
+    r"^\W*(?:\|[\w ]+\|\W*)*(?:([A-Za-z]+ing)(?:\s+(?:or|and|and/or)\s+([A-Za-z]+ing))?\b|"
+    r"(?:the\s+)?(?:support|ability|possibility)\s+(?:for|to|of)\b)", re.IGNORECASE)
+# doing these to ``X`` is using X: "Importing ``escape`` and ``Markup`` from
+# ``flask`` is deprecated", "Setting or accessing ``json_encoder`` raises a
+# deprecation warning". Not under a condition: "Accessing ``event.guiEvent``
+# after event handlers return", "Using ``Dataset.astype`` as a context manager"
+_USES = {"using", "calling", "accessing", "importing", "instantiating", "creating"}
+_CONDITION = re.compile(r"\s+(?:with|without|when|whenever|if|unless|after|before|while|during|outside|inside|on|in|"
+                        r"for|to|by|as)\b", re.IGNORECASE)
+# what may stand between a change verb and what it acts on: "Removed the
+# deprecated", "Deprecated the methods", "Removal of", "Remove support for".
+# Not a preposition otherwise: in "Remove special-casing in ``fields.List``",
+# "Deprecated ``axis=1`` in :meth:`DataFrame.ewm`" and "replacing it with
+# ``lambda_eval()``" the name after it isn't what changes
+# A doing word makes it an action: "Deprecated constructing a
+# :class:`DataFrame` from a list of sequences with mismatched lengths",
+# "Deprecated explicit support for subclassing :class:`Index`". Using or
+# calling a name is using the name ("Deprecated calling ``f``")
+_LEAD_IN = (r"(?:\s+of\b)?(?:\s+(?:(?:support|use|usage|access)\s+(?:for|of|to)\b|"
+            r"(?!(?:in|of|for|from|on|to|with|within|into|by|at|via|onto|under|over)\b)"
+            r"(?!(?!(?:using|calling|accessing|importing|instantiating|creating|" + "|".join(sorted(
+                {"thing", "nothing", "something", "everything", "anything", "string", "existing", "remaining",
+                 "following", "pending", "missing", "matching", "outstanding", "starting", "during", "including",
+                 "corresponding", "underlying", "leading", "trailing", "preceding", "wrapping",
+                 "warning"})) + r")\b)[A-Za-z]+ing\b(?!\s+[a-z]+s\b))\S+)){0,3}?")
+# the names of a run before the one looked for: "``a``, ``b`` and "
+_EARLIER_IN_RUN = (r"(?:(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)(?:\(\))?\s*(?:,|\band\b|\bor\b|&)\s*"
+                   r"(?:(?:and|or)\s+)?)*")
+_PASSED = re.compile(r"(?:\s+(?:param(?:eter)?s?|arguments?|args?|keywords?|kwargs?|options?))?\s+"
+                     r"(?:to|into|by|is|are|was|were|has|have|will|positionally)\b", re.IGNORECASE)
+_RUN_SO_FAR = re.compile(
+    r"\s*(?:the\s+)?(?:(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)(?:\s*(?:,|\band\b|\bor\b|&))?\s*)*",
+    re.IGNORECASE)
+# words ending in -ing that do nothing ("Everything in ``wrappers`` is
+# deprecated"), or open a clause about something else ("Starting with 2.0, ...")
+_NOT_ACTIONS = {"thing", "nothing", "something", "everything", "anything", "string", "during", "according",
+                "regarding", "concerning", "including", "excluding", "following", "pending", "notwithstanding",
+                "warning", "spring", "bring", "king", "ring", "sing", "wing", "ping", "swing", "ceiling", "morning",
+                "evening", "beginning", "starting", "missing", "existing", "remaining", "outstanding", "matching"}
+# where the phrase ends: its verb, or the end of its clause
+_MAIN_VERB = re.compile(r"[,;]|:(?=\s)|\b(?:is|are|was|were|has|have|had|will|would|can|cannot|could|should|must|may|"
+                        r"now|no\s+longer|does|do|did)\b|\b" + _CHANGE_VERB, re.IGNORECASE)
+
+
+def _phrase_end(line: str, pos: int) -> "re.Match[str] | None":
+    """Where the phrase from ``pos`` ends: _MAIN_VERB, past the commas of a
+    list of names ("Using ``fftn``, ``ifftn`` ... or ``irfft2`` with the
+    ``s`` parameter set to ... has been deprecated")."""
+    for m in _MAIN_VERB.finditer(line, pos):
+        if m.group(0) == "," and re.search(r"`(?:\(\))?\s*$", line[:m.start()]) \
+                and re.match(r"\s*(?:(?:and|or)\s+)?(?::\w+:|\{\w+\})?`", line[m.end():]):
+            continue
+        return m
+    return None
+
+
+_RELATIVE_CLAUSE = re.compile(r",\s*(?:which|who)\b[^,;.]*(?:,|(?=[;.]|$))", re.IGNORECASE)
+_FINITE = re.compile(r"\b(?:is|are|was|were|has|have|had|will|shall|would|should|can|could|may|might|must)\b",
+                     re.IGNORECASE)
+
+
+def _main_verb_changes(line: str, pos: int) -> bool:
+    """Is the main verb after ``pos`` a change: "The *transOffset* parameter
+    of `.Collection.set_offset_transform` and the various
+    ``create_collection`` methods of legend handlers has been renamed",
+    "The *cleared* parameter of ``get_renderer``, which only existed for
+    AGG-based backends, has been deprecated"?"""
+    rest = re.sub(r"^[^,;.]*?,\s*(?:which|that|who)\b[^,;]*,", " ", line[pos:], count=1, flags=re.IGNORECASE)
+    clause = re.split(r"[.;:](?:\s|$)|\(", rest, maxsplit=1)[0]
+    verb = _FINITE.search(clause)
+    return verb is not None and re.match(
+        r"(?:\s+(?:been|be|being|now|also|already|soon))*\s+(?:" + _CHANGE_VERB +
+        r"|no\s+longer\s+(?:supported|available|accepted|exists?|exported|importable|provided|used))\b",
+        clause[verb.end():], re.IGNORECASE) is not None
+
+
+def _as_written(line: str, api: str) -> str:
+    """The name to look for in the note: the whole dotted name where the note
+    writes it ("``offsetbox.bbox_artist`` is deprecated ... call
+    `.patches.bbox_artist`" deprecates only the first), else its last part
+    (``Retry.method_whitelist`` from "``Retry`` options ``method_whitelist``")."""
+    if "." in api and (_rx(rf"`{{1,2}}~?\.?{re.escape(api)}(?:\(\))?`{{1,2}}").search(line)
+                       or _rx(rf"(?<![\w.`]){re.escape(api)}(?![\w`])").search(line)):
+        # "the Optional class has been renamed to Opt, since it clashes with
+        # the common typing.Optional type specifier": not typing.Optional
+        return api
+    return api.rsplit(".", 1)[-1]
+
+
+# "Legacy forms of", "Some parameters in", "Remove parameters in the", "The
+# parameter of": what follows is whose ways of being used changed
+_WAYS_OF = re.compile(
+    # "Deprecated the behavior of :meth:`Series.argmax` ... with all-NAs":
+    # what it does in some case, not the method
+    r"(?:\b(?:forms?|styles?|usages?|uses|ways|patterns|signatures|behaviou?rs?|"
+    r"calling\s+(?:conventions?|styles?|forms?))\s+of|"
+    # "Some parameters in ``send_file`` were renamed": not send_file
+    r"\b(?:some|several|many|certain|a\s+few|other|extra|additional|unused|unknown|arbitrary)\s+"
+    r"(?:keyword\s+)?(?:param(?:eter)?s|arguments|options|keywords)\s+(?:of|in|to|for)|"
+    # "Remove parameters in the `save_model` call": which ones, it doesn't say
+    r"\b(?:remov|deprecat|drop)\w*\s+(?:the\s+)?(?:\w+\s+)?(?:param(?:eter)?s|arguments|options|keywords)\s+"
+    r"(?:of|in|to|for|from)|"
+    # "The parameter of ``Annotation.contains`` is renamed": one of its parameters
+    r"^\W*(?:the|an?)\s+(?:(?:first|second|third|last|positional|keyword)\s+)?(?:param(?:eter)?|argument)\s+"
+    r"(?:of|in|to|for))\s+(?:the\s+)?(?:(?:legacy|old|deprecated)\s+)?", re.IGNORECASE)
 
 
 def _ways_of(line: str, name: str) -> bool:
     """"Legacy forms of :func:`_sql.select` removed": ways of using ``name``
     changed, not ``name`` itself."""
-    return re.search(
-        r"(?:\b(?:forms?|styles?|usages?|uses|ways|patterns|signatures|calling\s+(?:conventions?|styles?|forms?))\s+of|"
-        # "Some parameters in ``send_file`` were renamed": not send_file
-        r"\b(?:some|several|many|certain|a\s+few|other)\s+(?:param(?:eter)?s|arguments|options|keywords)\s+"
-        r"(?:of|in|to|for))\s+(?:the\s+)?(?:(?:legacy|old|deprecated)\s+)?"
-        # "in ``send_file`` and ``send_from_directory``": each of them
-        r"(?:(?::\w+:|\{\w+\})?`{1,2}[^`]+`{1,2}(?:\(\))?\s*(?:,|\band\b|\bor\b)\s*(?:and\s+|or\s+)?)*"
-        r"(?::\w+:|\{\w+\})?`{1,2}~?\.?(?:[\w.]*\.)?"
-        rf"{re.escape(name)}(?:\(\))?`{{1,2}}", line, re.IGNORECASE) is not None
+    # "in ``send_file`` and ``send_from_directory``": each of them
+    tail = _rx(r"(?:(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)(?:\(\))?\s*(?:,|\band\b|\bor\b)\s*"
+               r"(?:and\s+|or\s+)?)*"
+               rf"(?::\w+:|\{{\w+\}})?`{{1,2}}~?\.?(?:[\w.]*\.)?{re.escape(name)}(?:\(\))?`{{1,2}}", re.IGNORECASE)
+    pos = 0
+    while (head := _WAYS_OF.search(line, pos)) is not None:
+        if tail.match(line, head.end()):
+            return True
+        pos = head.start() + 1
+    return False
+
+
+# "The following backported functions in :mod:`sklearn.utils` have been
+# removed": what is in the module went, not the module
+# "A number of constants and a function in :py:mod:`.ImageCms` have been
+# deprecated": what is in the module
+_UNNAMED_MEMBERS_IN = (
+    r"\b(?:methods?|attributes?|propert(?:y|ies)|members?|fields?|functions?|class(?:es)?|constants?|aliases|"
+    r"submodules?|helpers?|utilities|features)\s+(?:of|in|on|from)\s+(?:the\s+)?"
+    r"(?:(?:class|module|package)\s+)?(?:(?::\w+)+:|\{\w+\})?`{1,2}~?\.?")
+_UNNAMED_MEMBERS_HEAD = re.compile(_UNNAMED_MEMBERS_IN, re.IGNORECASE)
+
+
+def _holds_unnamed(line: str, api: str) -> bool:
+    """Is ``api`` named only as where unnamed members are ("functions in
+    :mod:`sklearn.utils`")? Members a note names before the noun ("the
+    ``a`` methods of ``X``") are composed with X elsewhere."""
+    if api == "unknown":
+        return False
+    name = re.escape(api)
+    spans = _rx(rf"`{{1,2}}~?\.?(?:[\w.]*\.)?{name}(?:\(\))?`{{1,2}}").findall(line)
+    tail = _rx(rf"(?:[\w.]*\.)?{name}(?:\(\))?`{{1,2}}", re.IGNORECASE)
+    held, pos = 0, 0
+    while (head := _UNNAMED_MEMBERS_HEAD.search(line, pos)) is not None:
+        found = tail.match(line, head.end())
+        held += found is not None
+        pos = found.end() if found else head.start() + 1
+    return bool(held) and held == len(spans) and not re.search(
+        r"`{1,2}\s+(?:methods|attributes|properties|members|fields|functions|classes|constants)\s+(?:of|in|on|from)\b",
+        line, re.IGNORECASE)
+
+
+def _of_some(line: str, api: str) -> bool:
+    """"The ``decision_function`` on all regressors was deprecated": a member
+    of some kind of object the note doesn't name, so not every object that has
+    one (``SVC().decision_function`` is a classifier's)."""
+    if "." in api or api == "unknown":
+        return False
+    return _rx(
+        rf"`{{1,2}}{re.escape(api)}(?:\(\))?`{{1,2}}\s+(?:(?:methods?|attributes?|propert(?:y|ies))\s+)?"
+        r"(?:on|of|for|in)\s+(?:all\s+|any\s+|some\s+)?(?:the\s+)?[a-z]+s\b(?!\s*(?::\w+:)?`)").search(line) is not None
 
 
 def _gone(line: str, name: str) -> bool:
     """"a ``ModelField`` object, which was a quasi-internal class that no
     longer exists": a clause of the name's own says it is gone."""
-    return re.search(
+    return _rx(
         rf"`{{1,2}}~?\.?{re.escape(name)}(?:\(\))?`{{1,2}}[^.;`]{{0,40}}?\b(?:which|that)\b[^.;`]{{0,60}}?"
         r"\b(?:no\s+longer\s+exists?|(?:has|have)\s+been\s+removed|(?:was|were|is|are)\s+(?:now\s+)?removed)\b",
-        line, re.IGNORECASE) is not None
+        re.IGNORECASE).search(line) is not None
 
 
-_CALL_STYLE = re.compile(r"\bkeyword[- ]only\b|\bpositional[- ]only\b|\bpositionally\b", re.IGNORECASE)
+# what an item says an API now does ("`scipy.spatial.distance` now enforces
+# that the input vectors are one-dimensional"): a change of behaviour, even
+# in a list of expired deprecations. Not an error that says it is gone
+_BEHAVIOUR = re.compile(
+    r"\bnow\s+(?:enforces?|raises?|requires?|checks?|validates?|warns?|rejects?|returns?|errors?|fails?|emits?|"
+    r"always|only|must|defaults?|uses?|coerces?|casts?|converts?|preserves?|respects?|honou?rs?|ignores?)\b"
+    r"(?!\s+(?:an?\s+)?(?::\w+:)?`{0,2}(?:AttributeError|ImportError|ModuleNotFoundError)\b)", re.IGNORECASE)
+
+
+_CALL_STYLE = re.compile(r"\bkeyword[- ]only\b|\bpositional[- ]only\b|\bpositionally\b|"
+                         r"\b(?:positional|non-keyword)\s+(?:arguments?|args?|parameters?)\b|\bby\s+position\b",
+                         re.IGNORECASE)
 
 
 def _signature_change(line: str, name: str) -> bool:
     """"All parameters to ``MultiCursor`` starting from *useblit* are
     becoming keyword-only": a change to how ``name`` is called, though the
     parameters are the grammatical subject."""
-    return bool(_CALL_STYLE.search(line)) and re.search(
-        r"\b(?:parameters?|arguments?|args?)\s+(?:to|of|for|in)\s+(?:the\s+)?(?::\w+:|\{\w+\})?`{1,2}~?\.?"
-        rf"(?:[\w.]*\.)?{re.escape(name)}(?:\(\))?`{{1,2}}", line, re.IGNORECASE) is not None
+    # "Passing positional arguments ``name`` and ``violation_error_message``
+    # to :class:`BaseConstraint`", "arguments to ``Signer`` and ``TimestampSigner``"
+    return bool(_CALL_STYLE.search(line)) and _rx(
+        r"\b(?:parameters?|arguments?|args?)(?:\s+(?:(?:other\s+than|except(?:\s+for)?|but)\s+)?" + _SPANS + r")?"
+        r"\s+(?:to|of|for|in)\s+(?:the\s+)?"
+        r"(?:(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)\s*(?:,|\band\b|\bor\b)\s*(?:and\s+|or\s+)?)*"
+        rf"(?::\w+:|\{{\w+\}})?`{{1,2}}~?\.?(?:[\w.]*\.)?{re.escape(name)}(?:\(\))?`{{1,2}}",
+        re.IGNORECASE).search(line) is not None
+
+
+_SPANS = (r"(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`)(?:\s*(?:,|\band\b|\bor\b)\s*(?:and\s+|or\s+)?"
+          r"(?::\w+:|\{\w+\})?(?<!`)`{1,2}[^`]+`{1,2}(?!`))*")
 
 
 # marks advice that isn't a drop-in replacement ("use X with a float dtype")
@@ -1845,7 +2520,7 @@ NO_DROP_IN = " [no drop-in replacement]"
 _MD_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
 _STRICT_REPLACEMENT = re.compile(
     r"^(?:use\s+|it'?s\s+still\s+available\s+(?:as|under)\s+|now\s+(?:it'?s\s+)?available\s+(?:as|under)\s+)?"
-    r"\[?(?::\w+:|\{\w+\})?`{1,2}~?([a-zA-Z_][\w.]*)(?:\(\))?`{1,2}\]?(?:\([^)]*\)|\[[^\]]*\])?"
+    r"\[?(?:(?::\w+)+:|\{\w+\})?`{1,2}~?\.?([a-zA-Z_][\w.]*)(?:\(\))?`{1,2}\]?(?:\([^)]*\)|\[[^\]]*\])?"
     r"(?:\s+instead)?\.?$", re.IGNORECASE)
 
 
@@ -1874,7 +2549,9 @@ def _table_row_item(old: str, new: str, kind: str | None = "removed", header: st
     if re.fullmatch(r"[a-zA-Z_][\w.]*(?:\(\))?", old):
         old = f"``{old}``"  # bare name in the first column
     new = new.strip()
-    m = _STRICT_REPLACEMENT.match(new)
+    # ``ImageCms.FLAGS["MATRIXINPUT"]``: one entry of FLAGS, which no name
+    # swap can rewrite
+    m = None if "[" in old else _STRICT_REPLACEMENT.match(new)
     if kind not in ("removed", "deprecated"):
         if m and _MAPPING_HEADER.search(header) and m.group(1) not in ("True", "False", "None") \
                 and _extract_apis(old):
@@ -1883,7 +2560,9 @@ def _table_row_item(old: str, new: str, kind: str | None = "removed", header: st
     if m:
         return f"{old} replaced by ``{m.group(1)}``"
     plain = re.sub(r"`+", "", new)  # keep the advice, drop the API markers
-    return f"{old} removed ({plain}){NO_DROP_IN}" if plain else f"{old} removed"
+    # a row of a deprecations table is a deprecation, whatever its cell says
+    went = "deprecated" if kind == "deprecated" else "removed"
+    return f"{old} {went} ({plain}){NO_DROP_IN}" if plain else f"{old} {went}"
 
 
 def parse_changelog_text(text: str, version: str,
@@ -2704,7 +3383,7 @@ def _deprecates(text: str, api: str) -> bool:
     passing bytes")."""
     name = api.rsplit(".", 1)[-1]
     for sent in re.split(r"(?<=[.!?])\s+(?=[A-Z:`*(])", text):
-        if re.search(rf"\b{re.escape(name)}\b", sent) and _DEPRECATES.search(sent):
+        if _rx(rf"\b{re.escape(name)}\b").search(sent) and _DEPRECATES.search(sent):
             return True
     return False
 
