@@ -35,6 +35,18 @@ def _private_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(depshift.cache, "CACHE_DIR", tmp_path / "pyupcheck-cache")
     monkeypatch.setattr(depshift.cache, "_disabled", False)
     monkeypatch.setattr(depshift.cache, "_rebuilt", False)
+    monkeypatch.setattr(depshift.cache, "_recorded", None)
+    monkeypatch.setattr(depshift.cache, "_ttl_scale", 1.0)
+
+
+@pytest.fixture(autouse=True)
+def _no_shared_index(monkeypatch):
+    """Checks in tests never read the shared index (its own tests turn it on)."""
+    import depshift.shared_index as shared
+    monkeypatch.setattr(shared, "_off", True)
+    monkeypatch.setattr(shared, "_manifest", None)
+    monkeypatch.setattr(shared, "_taken", set())
+    monkeypatch.setattr(shared, "_added", [0, 0])
 
 
 @pytest.fixture(autouse=True)

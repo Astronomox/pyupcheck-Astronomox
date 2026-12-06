@@ -2,6 +2,23 @@
 
 All notable changes to pyupcheck are documented here.
 
+## [Unreleased]
+
+### Added
+- **Shared index.** Once a day, a workflow on this repository reads the release notes of 100 popular packages (`shared-index/packages.txt`) the way a check does. It publishes what it fetched as the `index` pre-release, one file per package. A check downloads the file of each dependency the index has and verifies it against the SHA-256 in the index's manifest. It then adds the entries to the cache, each dated to when it was fetched, so the results and the freshness rules are the same as if it had fetched them itself. It takes only release-notes entries for the package's own project and repository, and still asks PyPI for version lists. Here, on the 69-dependency project from 0.25.0, a cold `check-all --deep`:
+  - made 184 requests instead of 837, 11 of them to the index (1.1 MB). The 647 requests to GitHub's file host, 636 of them for files that don't exist, weren't needed;
+  - took 9.2 s instead of 14.9 s;
+  - found exactly the same as without the index, and so did the benchmark.
+
+  `PYUPCHECK_INDEX=off` (or `--no-cache`) turns it off, and `PYUPCHECK_INDEX` set to an https address reads another index, built with `python -m depshift.shared_index build`. The index's selection and arrangement are licensed CC BY 4.0 by Oriola Abdullahi Adeola. The release notes it copies still belong to their authors.
+- The end of `check-all` says how many packages' release notes were downloaded from the shared index
+
+### Fixed
+- **The changelog file is read whichever source answers first.** When a project's GitHub releases don't cover an upgrade, the check reads its changelog file. The docs release notes, fetched at the same time, counted toward that coverage if their thread happened to finish first. So one run could skip a changelog file another run read, and reading those versions while the thread was still adding to them could raise an error. Now only the GitHub releases decide. The benchmark's results are identical
+
+### Changed
+- GitHub releases are cached with only what is read of them (tag, title and notes), without their author, assets and links
+
 ## [0.26.0] - 2026-12-06
 
 The cache is one SQLite database, and reading release notes is its own module. The first run after upgrading fetches everything again.

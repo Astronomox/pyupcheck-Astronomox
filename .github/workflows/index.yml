@@ -1,0 +1,67 @@
+name: Shared index
+
+# Reads the release notes of the packages in shared-index/packages.txt the
+# way a check does and publishes what it fetched, one file per package, as
+# the assets of the "index" pre-release. pyupcheck downloads the file of each
+# dependency it checks instead of making dozens of requests per package
+# (depshift/shared_index.py). Each build starts from the published index, so
+# only what has aged, or a new release made stale, is fetched again.
+on:
+  schedule:
+    - cron: "37 1 * * *"   # daily
+  workflow_dispatch:
+
+# least privilege: jobs that need more ask for it themselves
+permissions:
+  contents: read
+
+concurrency:
+  group: shared-index
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: write  # the "index" pre-release and its files; nothing is pushed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: pip install -e .
+      - name: Read release notes
+        env:
+          GH_TOKEN: ${{ github.token }}  # GitHub's API: 1,000 requests an hour with it
+          PYUPCHECK_NO_GH_AUTH: "1"
+          PYUPCHECK_CACHE_DIR: ${{ runner.temp }}/pyupcheck-cache
+        run: python -m depshift.shared_index build shared-index/packages.txt _index --minutes 45
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=index
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title "Shared release-notes index" --notes-file shared-index/README.md
+          fi
+          gh release view "$tag" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/have.txt"
+          # files are named by their content: upload only new ones
+          for f in _index/files/*; do
+            [ -e "$f" ] || continue
+            grep -qxF "$(basename "$f")" "$RUNNER_TEMP/have.txt" || gh release upload "$tag" "$f"
+          done
+          # last: it names the files above
+          gh release upload "$tag" _index/manifest.json.gz --clobber
+          gh release edit "$tag" --notes-file shared-index/README.md
+          # what neither this build nor the last names (checks may hold the last manifest for hours)
+          while read -r name; do
+            grep -qxF "$name" _index/keep.txt || gh release delete-asset "$tag" "$name" --yes
+          done < "$RUNNER_TEMP/have.txt"
+          echo "$(grep -c . _index/keep.txt) files kept" >> "$GITHUB_STEP_SUMMARY"

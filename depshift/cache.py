@@ -6,6 +6,9 @@ recently used go first when the cache outgrows its limit). One database
 rather than a file per entry: a run looks up hundreds of entries, and on
 Windows each file opened is also scanned by antivirus software.
 
+Entries also arrive from the shared index (shared_index.py), each with the
+time it was fetched, so the same ``ttl`` and ``since`` rules judge them.
+
 Where the database can't be used (a Python built without sqlite3, a
 read-only folder), entries are kept in memory for the run instead."""
 
@@ -59,6 +62,10 @@ _opened: tuple[str, int] | None = None   # (database, process) _conn belongs to
 _memory: dict[str, tuple[float, float, bytes]] = {}  # when the database can't be used
 _rebuilt = False
 _writes = 0
+# for the shared index's builder (shared_index.py): the keys looked up or
+# written, and how much of its life an entry is trusted for
+_recorded: set[str] | None = None
+_ttl_scale = 1.0
 
 
 def disable_cache():
@@ -72,6 +79,8 @@ def cache_get(key: str, ttl: int = DEFAULT_TTL, since: float | None = None) -> A
     the source is known to have changed, such as a new release)."""
     if _disabled:
         return None
+    if _recorded is not None:
+        _recorded.add(key)
     now = _now()
     with _lock:
         conn = _database()
@@ -87,7 +96,7 @@ def cache_get(key: str, ttl: int = DEFAULT_TTL, since: float | None = None) -> A
         except _Error as e:
             _failed(e)
             return None
-        if now - written > ttl or (since is not None and written < since):
+        if now - written > ttl * _ttl_scale or (since is not None and written < since):
             return None  # stale, but kept: the refreshed value replaces it
         if conn is not None and now - used > _TOUCH_AFTER:
             try:
@@ -103,8 +112,10 @@ def cache_get(key: str, ttl: int = DEFAULT_TTL, since: float | None = None) -> A
 def cache_set(key: str, data: Any):
     if _disabled:
         return
+    if _recorded is not None:
+        _recorded.add(key)
     try:
-        blob = zlib.compress(json.dumps(data, separators=(",", ":")).encode(), 6)
+        blob = _pack(data)
     except Exception:
         return  # not something JSON can hold: not cached
     global _writes
@@ -167,6 +178,98 @@ def cache_clear() -> int:
         except _Error as e:
             _failed(e)
     return count
+
+
+# ── for the shared index (shared_index.py) ────────────────────────────────────
+
+def record(keys: set[str] | None) -> None:
+    """Add the key of every entry looked up or written from now on to
+    ``keys`` (None stops): the index's builder learns this way which entries
+    a package's check reads."""
+    global _recorded
+    _recorded = keys
+
+
+def export(keys) -> list[tuple[str, float, Any]]:
+    """The entries the cache holds under these keys, sorted by key, each with
+    the time it was written."""
+    rows = []
+    with _lock:
+        conn = _database()
+        for key in sorted(set(keys)):
+            try:
+                if conn is None:
+                    hit = _memory.get(key)
+                    row = (hit[0], hit[2]) if hit else None
+                else:
+                    row = conn.execute("SELECT written, value FROM entries WHERE key = ?", (key,)).fetchone()
+            except _Error as e:
+                _failed(e)
+                return []
+            if row is not None:
+                rows.append((key, row[0], row[1]))
+    out = []
+    for key, written, blob in rows:
+        try:
+            out.append((key, written, json.loads(zlib.decompress(blob))))
+        except (zlib.error, ValueError):
+            continue
+    return out
+
+
+def merge(entries) -> int:
+    """Add entries fetched elsewhere, each keeping the time it was fetched:
+    ``ttl`` and ``since`` then judge it as if this machine had fetched it
+    then. An entry the cache has from that time or later is kept. Returns
+    how many were added, or -1 when the database refused them (busy)."""
+    if _disabled:
+        return 0
+    global _writes
+    now = _now()
+    rows = []
+    for key, written, value in entries:
+        try:
+            blob = _pack(value)
+        except Exception:
+            continue
+        rows.append((key, written, now, len(key) + len(blob), blob))
+    if not rows:
+        return 0
+    with _lock:
+        conn = _database()
+        if conn is None:
+            added = 0
+            for key, written, used, _size, blob in rows:
+                have = _memory.get(key)
+                if have is None or have[0] < written:
+                    _memory[key] = (written, used, blob)
+                    added += 1
+            return added
+        try:
+            before = conn.total_changes
+            conn.execute("BEGIN")
+            conn.executemany("INSERT OR REPLACE INTO entries (key, written, used, size, value) "
+                             "SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS "
+                             "(SELECT 1 FROM entries WHERE key = ?1 AND written >= ?2)", rows)
+            conn.execute("COMMIT")
+            added = conn.total_changes - before
+        except _Error as e:
+            try:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+            except _Error:
+                pass
+            _failed(e)
+            return -1
+        crossed = (_writes + added) // _PRUNE_EVERY != _writes // _PRUNE_EVERY
+        _writes += added
+        if crossed:
+            _prune(conn, MAX_CACHE_BYTES)
+        return added
+
+
+def _pack(data: Any) -> bytes:
+    return zlib.compress(json.dumps(data, separators=(",", ":")).encode(), 6)
 
 
 # ── the database ──────────────────────────────────────────────────────────────

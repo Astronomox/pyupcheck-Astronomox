@@ -1,0 +1,346 @@
+"""The shared index: files of release-notes cache entries that a check adds
+to its own cache, verified, limited to the package's own project and
+repository, and judged by the same freshness rules as entries it fetched."""
+
+import gzip
+import hashlib
+import json
+import os
+import re
+import time
+
+import pytest
+
+from depshift import cache
+from depshift import changelog as cl
+from depshift import http as _http
+from depshift import shared_index as si
+
+BASE = si.INDEX_URL
+
+
+class Resp:
+    def __init__(self, status=200, content=b""):
+        self.status_code = status
+        self.content = content
+
+
+@pytest.fixture
+def index(monkeypatch):
+    """The index on, served from a table of URLs; records each request."""
+    monkeypatch.setattr(si, "_off", False)
+    monkeypatch.delenv("PYUPCHECK_INDEX", raising=False)
+    served: dict[str, Resp] = {}
+    calls: list[str] = []
+
+    def get(url, **kw):
+        calls.append(url)
+        return served.get(url, Resp(404))
+    monkeypatch.setattr(_http, "http_get", get)
+    return served, calls
+
+
+def packed(doc) -> bytes:
+    return gzip.compress(json.dumps(doc).encode())
+
+
+def publish(served, package, entries, base=BASE, built=1):
+    data = packed({"schema": 1, "package": package, "entries": entries})
+    digest = hashlib.sha256(data).hexdigest()
+    file = f"{package}.{digest[:16]}.json.gz"
+    served[base + file] = Resp(200, data)
+    manifest = {"schema": 1, "packages": {package: [file, len(data), digest, built]}}
+    served[base + si.MANIFEST] = Resp(200, packed(manifest))
+    return file
+
+
+def test_entries_are_added_with_the_time_they_were_fetched(index):
+    served, _ = index
+    then = time.time() - 3600
+    publish(served, "flask", [["gh-changelog4:pallets/flask", then, "notes"],
+                              ["linked-changelog2:flask", then, ""],
+                              ["pypi2:flask:3.1.0", then, {"info": {}}]])
+    assert si.seed("flask", ("pallets", "flask")) == 3
+    assert cache.cache_get("gh-changelog4:pallets/flask") == "notes"
+    # judged like any entry: older than the release it must describe, it is stale
+    assert cache.cache_get("gh-changelog4:pallets/flask", since=then + 1) is None
+    assert cache.cache_get("gh-changelog4:pallets/flask", ttl=1800) is None
+    assert si.added() == (1, 3)
+
+
+def test_only_the_packages_own_entries_are_taken(index):
+    served, _ = index
+    now = time.time()
+    publish(served, "flask", [
+        ["gh-raw:pallets/flask/CHANGES.rst", now, "notes"],
+        ["gh-raw:pallets/flask-other/CHANGES.rst", now, "not its repository"],
+        ["gh-releases:psf/requests", now, []],
+        ["pypi2:flask", now, {"info": {"version": "0"}}],  # what PyPI lists is always asked
+        ["pypi2:requests:2.0.0", now, {"info": {}}],
+        ["linked-changelog2:requests", now, "x"],
+        ["pypi-feed:flask", now, []],
+        ["index-file:other.0000000000000000.json.gz", now, True],
+        ["gh-releases:pallets/flask", now, "a list, not text"],
+        ["gh-files:pallets/flask", now, [1, 2]],
+        ["gh-changelog4:pallets/flask", now + 86400, "from the future"],
+        ["gh-changelog-at:pallets/flask", "yesterday", "CHANGES.rst"],
+        ["docs-layout7:pallets/flask"],
+    ])
+    assert si.seed("flask", ("pallets", "flask")) == 1
+    assert cache.cache_get("gh-raw:pallets/flask/CHANGES.rst") == "notes"
+    for key in ("gh-raw:pallets/flask-other/CHANGES.rst", "gh-releases:psf/requests", "pypi2:flask",
+                "pypi2:requests:2.0.0", "linked-changelog2:requests", "pypi-feed:flask",
+                "gh-releases:pallets/flask", "gh-files:pallets/flask", "gh-changelog4:pallets/flask"):
+        assert cache.cache_get(key) is None, key
+
+
+def test_without_a_known_repository_only_project_entries_are_taken(index):
+    served, _ = index
+    now = time.time()
+    publish(served, "x", [["gh-raw:o/r/CHANGES.rst", now, "notes"], ["linked-changelog2:x", now, "y"]])
+    assert si.seed("x", None) == 1
+
+
+def test_a_newer_entry_in_the_cache_is_kept(index):
+    served, _ = index
+    cache.cache_set("gh-changelog4:o/r", "fetched just now")
+    publish(served, "x", [["gh-changelog4:o/r", time.time() - 600, "older copy"]])
+    assert si.seed("x", ("o", "r")) == 0
+    assert cache.cache_get("gh-changelog4:o/r") == "fetched just now"
+
+
+def test_a_file_that_does_not_match_the_manifest_is_not_used(index):
+    served, _ = index
+    file = publish(served, "x", [["gh-changelog4:o/r", time.time(), "notes"]])
+    served[BASE + file] = Resp(200, packed({"schema": 1, "entries": [["gh-changelog4:o/r", time.time(), "evil"]]}))
+    assert si.seed("x", ("o", "r")) == 0
+    assert cache.cache_get("gh-changelog4:o/r") is None
+
+
+@pytest.mark.parametrize("item", [
+    ["../../evil.0123456789abcdef.json.gz", 10, "a" * 64],
+    ["x.0123456789abcdef.json.gz", 10, "not a digest"],
+    ["x.0123456789abcdef.json.gz", 0, "a" * 64],
+    ["x.0123456789abcdef.json.gz", True, "a" * 64],
+    ["x.0123456789abcdef.json.gz", 10],
+    "x.0123456789abcdef.json.gz",
+])
+def test_a_manifest_entry_that_is_not_a_plain_file_is_ignored(index, item):
+    served, calls = index
+    served[BASE + si.MANIFEST] = Resp(200, packed({"schema": 1, "packages": {"x": item}}))
+    assert si.seed("x", ("o", "r")) == 0
+    assert calls == [BASE + si.MANIFEST]
+
+
+def test_each_file_is_downloaded_once(index, monkeypatch):
+    served, calls = index
+    file = publish(served, "x", [["gh-changelog4:o/r", time.time(), "notes"]])
+    assert si.seed("x", ("o", "r")) == 1
+    assert si.seed("x", ("o", "r")) == 0  # this run
+    monkeypatch.setattr(si, "_taken", set())
+    monkeypatch.setattr(si, "_manifest", None)
+    assert si.seed("x", ("o", "r")) == 0  # the next run: the cache says it was added
+    assert calls.count(BASE + file) == 1
+    assert calls.count(BASE + si.MANIFEST) == 1  # kept for six hours
+
+
+def test_a_file_the_cache_could_not_take_is_downloaded_again(index, monkeypatch):
+    served, calls = index
+    file = publish(served, "x", [["gh-changelog4:o/r", time.time(), "notes"]])
+    real, busy = cache.merge, iter([-1])  # the first time, the database is busy
+    monkeypatch.setattr(cache, "merge", lambda entries: next(busy, None) or real(entries))
+    assert si.seed("x", ("o", "r")) == 0
+    monkeypatch.setattr(si, "_taken", set())  # the next run
+    monkeypatch.setattr(si, "_manifest", None)
+    assert si.seed("x", ("o", "r")) == 1
+    assert calls.count(BASE + file) == 2
+
+
+def test_no_manifest_means_no_index_and_one_request(index):
+    _, calls = index
+    assert si.seed("x", ("o", "r")) == 0
+    assert si.seed("y", ("o", "s")) == 0
+    assert calls == [BASE + si.MANIFEST]
+
+
+def test_a_failing_download_is_not_fatal(index, monkeypatch):
+    def boom(url, **kw):
+        raise OSError("offline")
+    monkeypatch.setattr(_http, "http_get", boom)
+    assert si.seed("x", ("o", "r")) == 0
+
+
+def test_a_manifest_from_another_schema_is_ignored(index):
+    served, calls = index
+    served[BASE + si.MANIFEST] = Resp(200, packed({"schema": 2, "packages": {}}))
+    assert si.seed("x", ("o", "r")) == 0
+    assert cache.cache_get(f"index-manifest:{BASE}") is None
+
+
+def test_a_file_that_expands_too_far_is_refused(index, monkeypatch):
+    monkeypatch.setattr(si, "_MAX_EXPANDED", 1000)
+    served, _ = index
+    publish(served, "x", [["gh-changelog4:o/r", time.time(), "n" * 5000]])
+    assert si.seed("x", ("o", "r")) == 0
+    with pytest.raises(ValueError):
+        si._expand(gzip.compress(b"x" * 2000))
+    with pytest.raises(ValueError):
+        si._expand(gzip.compress(b"x" * 100)[:-8])  # cut short
+
+
+@pytest.mark.parametrize("setting", ["off", "0", "false", "No"])
+def test_it_can_be_turned_off(index, monkeypatch, setting):
+    _, calls = index
+    monkeypatch.setenv("PYUPCHECK_INDEX", setting)
+    assert si.seed("x", ("o", "r")) == 0
+    assert calls == []
+
+
+def test_it_can_be_another_index(index, monkeypatch):
+    served, _ = index
+    mine = "https://example.org/my-index"
+    monkeypatch.setenv("PYUPCHECK_INDEX", mine)
+    publish(served, "x", [["gh-changelog4:o/r", time.time(), "ours"]], base=mine + "/")
+    assert si.seed("x", ("o", "r")) == 1
+
+
+def test_no_cache_means_no_index(index):
+    _, calls = index
+    cache.disable_cache()
+    assert si.seed("x", ("o", "r")) == 0
+    assert calls == []
+
+
+def test_a_check_reads_the_notes_from_the_index(index, monkeypatch):
+    """With the notes in the index, a check asks the network only for what
+    PyPI lists, and finds what a live check finds."""
+    served, _ = index
+    now = time.time()
+    notes = "Changes\n=======\n\n2.0.0\n-----\n\n- Removed ``old_api``.\n\n1.0.0\n-----\n\n- First.\n"
+    publish(served, "x", [["gh-releases:o/r", now, []], ["gh-changelog4:o/r", now, notes],
+                          ["gh-files:o/r", now, ["CHANGES.rst"]], ["docs-layout7:o/r", now, ""],
+                          ["gh-raw:o/r/MIGRATION.md", now, ""], ["gh-raw:o/r/docs/migration.md", now, ""],
+                          ["gh-raw:o/r/docs/migration.rst", now, ""],
+                          ["gh-raw:o/r/docs/migration_guide.md", now, ""],
+                          ["gh-raw:o/r/docs/upgrading.md", now, ""],
+                          ["pypi2:x:2.0.0", now, {"info": {"description": ""}}]])
+    info = {"info": {"name": "x", "version": "2.0.0", "project_urls": {"Source": "https://github.com/o/r"}},
+            "releases": {"1.0.0": [{"upload_time": "2020-01-01T00:00:00", "yanked": False}],
+                         "2.0.0": [{"upload_time": "2021-01-01T00:00:00", "yanked": False}]}}
+    cache.cache_set("pypi2:x", info)
+    asked: list[str] = []
+
+    def live(url, **kw):
+        asked.append(url)
+        raise OSError("not in the index")
+    monkeypatch.setattr(cl, "http_get", live)
+    report = cl.collect_changes("x", "1.0.0", "2.0.0")
+    assert asked == []
+    assert [(e.kind, e.api, e.version) for e in report.entries] == [("removed", "old_api", "2.0.0")]
+    assert "changelog file" in report.sources_ok and not report.sources_failed
+
+
+def test_cache_key_kinds_and_the_index_agree():
+    """Every kind of key the release-notes lookups write is either one the
+    index carries or one it leaves out on purpose: a renamed key ("docs-layout8")
+    must be added to the index too."""
+    with open(cl.__file__, encoding="utf-8") as f:
+        src = f.read()
+    kinds = set(re.findall(r'\w*key = f"([a-z][a-z0-9-]*):', src))
+    carried = set(si._REPO_KEYS) | set(si._PROJECT_KEYS)
+    assert kinds - carried == {"pypi-feed"}  # PyPI's latest releases: always asked
+    assert carried <= kinds
+
+
+# ── building it ───────────────────────────────────────────────────────────────
+
+def info_with(*versions, yanked=()):
+    return {"releases": {v: [{"upload_time": "", "yanked": v in yanked}] for v in versions}}
+
+
+def test_the_index_reads_upgrades_from_recent_series_to_the_latest():
+    info = info_with("1.0.0", "1.0.1", "1.1.0", "1.1.2", "2.0.0", "2.0.1", "2.0.2rc1")
+    assert si.ranges(info) == [("1.0.1", "2.0.1"), ("1.1.2", "2.0.1"), ("2.0.0", "2.0.1")]
+    many = info_with(*[f"1.{m}.0" for m in range(20)])
+    assert [s for s, _ in si.ranges(many)] == [f"1.{m}.0" for m in range(13, 19)]
+    assert si.ranges(info_with("1.0.0", "1.1.0", yanked={"1.1.0"})) == []
+    assert si.ranges({"releases": {"1.0.0": [], "bad version": [{}], "2.0.0": [{"yanked": False}]}}) == []
+
+
+@pytest.fixture
+def builder(monkeypatch, tmp_path):
+    """build() with PyPI and the checks faked: each check writes the entries
+    a real one would."""
+    monkeypatch.setattr(cache, "_ttl_scale", 1.0)
+    infos = {"x": info_with("1.0.0", "2.0.0") | {"info": {"project_urls": {"Source": "https://github.com/o/r"}}}}
+    checks: list[tuple] = []
+
+    def pypi(name, fresh=False):
+        if name not in infos:
+            raise OSError("not on PyPI")
+        return infos[name]
+
+    def check(name, current, target, lookback=False):
+        checks.append((name, current, target, lookback))
+        if cache.cache_get("gh-changelog4:o/r") is None:  # fetched while not fresh
+            cache.cache_set("gh-changelog4:o/r", "notes")
+        cache.cache_set("pypi-feed:x", ["2.0.0"])
+        cache.cache_set("gh-raw:elsewhere/r/CHANGES.rst", "not its own")
+    monkeypatch.setattr(cl, "get_pypi_info", pypi)
+    monkeypatch.setattr(cl, "collect_changes", check)
+    yield tmp_path / "out", checks
+    assert si._off  # the checks read the network, not the index
+
+
+def test_build_writes_one_verified_file_per_package(builder, index):
+    out, checks = builder
+    manifest = si.build(["x", "X", "missing", "# not a package"[:0]], str(out), previous=None, log=lambda m: None)
+    assert checks == [("x", "1.0.0", "2.0.0", True)]
+    assert list(manifest["packages"]) == ["x"]
+    file, size, digest, _built = manifest["packages"]["x"]
+    data = (out / "files" / file).read_bytes()
+    assert len(data) == size and hashlib.sha256(data).hexdigest() == digest
+    doc = json.loads(gzip.decompress(data))
+    assert [k for k, _w, _v in doc["entries"]] == ["gh-changelog4:o/r"]
+    assert json.loads(gzip.decompress((out / si.MANIFEST).read_bytes()))["credit"] == "Oriola Abdullahi Adeola"
+    assert (out / "keep.txt").read_text().split() == sorted([si.MANIFEST, file])
+    # the same entries make the same file: nothing to upload again
+    again = si.build(["x"], str(out / "again"), previous=None, log=lambda m: None)
+    assert again["packages"]["x"][0] == file
+
+
+def test_build_starts_from_the_previous_index_and_keeps_what_it_cannot_read(builder, index, monkeypatch):
+    out, checks = builder
+    served, _ = index
+    old = publish(served, "gone", [["linked-changelog2:gone", time.time(), "x"]])
+    previous = json.loads(gzip.decompress(served[BASE + si.MANIFEST].content))
+    previous["packages"]["x"] = ["x.0123456789abcdef.json.gz", 10, "a" * 64, 5]
+    served[BASE + si.MANIFEST] = Resp(200, packed(previous))
+    manifest = si.build(["x", "gone"], str(out), log=lambda m: None)
+    # "gone" can't be read today: its file stays published and listed
+    assert manifest["packages"]["gone"][0] == old
+    keep = (out / "keep.txt").read_text().split()
+    assert old in keep and "x.0123456789abcdef.json.gz" in keep  # last build's, for older manifests
+    assert manifest["packages"]["x"][0] != "x.0123456789abcdef.json.gz"
+    assert os.path.exists(out / "files" / manifest["packages"]["x"][0])
+
+
+def test_build_stops_reading_at_its_deadline(builder, index):
+    out, checks = builder
+    manifest = si.build(["x"], str(out), previous=None, minutes=0, log=lambda m: None)
+    assert checks == [] and manifest["packages"] == {}
+
+
+def test_build_command(builder, index, tmp_path):
+    out, _ = builder
+    names = tmp_path / "packages.txt"
+    names.write_text("# popular packages\nx  # the only one\n\n")
+    assert si.main(["build", str(names), str(out), "--previous", ""]) == 0
+    assert (out / si.MANIFEST).exists()
+
+
+def test_the_summary_says_what_came_from_the_index(monkeypatch, capsys):
+    from depshift import output
+    monkeypatch.setattr(si, "_added", [2, 40])
+    output.print_summary([{"package": "x", "breaking_count": 0, "deprecated_count": 0}])
+    assert "release notes of 2 packages downloaded from the shared index" in capsys.readouterr().out

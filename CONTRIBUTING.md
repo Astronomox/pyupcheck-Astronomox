@@ -41,6 +41,7 @@ depshift/           # the package (named depshift internally)
   changelog.py      # finding and fetching release notes (PyPI, GitHub, docs) and combining them
   release_notes.py  # reading release notes: text in, changes out; no network, no cache
   cache.py          # the response cache: one SQLite database, entries compressed
+  shared_index.py   # the shared index: built daily in CI, its entries added to the cache
   analyzer.py       # release-note changes against usages
   apisurface.py     # downloading both versions and diffing their real API
   precise.py        # API changes against usages, down to arguments

@@ -123,6 +123,33 @@ def test_versions_read_reported(monkeypatch):
     assert r.versions_read == ["2.0.0"] and r.entries == []  # read, and nothing breaks
 
 
+
+def test_the_changelog_file_is_read_whichever_source_answers_first(monkeypatch):
+    """GitHub releases that don't cover the upgrade send the check to the
+    changelog file, however fast the docs notes came back: once, the docs
+    thread's versions counted when it finished first, and a warm run skipped
+    the file a cold run read."""
+    import time as _time
+    monkeypatch.setattr(cl, "get_pypi_info", lambda p: {"info": {"project_urls": {"Source": "https://github.com/o/r"}},
+                                                         "releases": {"1.0.0": [{}], "2.0.0": [{}]}})
+
+    def releases(*a, **k):
+        _time.sleep(0.2)  # the docs below are done long before
+        return [{"tag_name": "1.0.0", "body": "- Removed ``ancient``."}]
+
+    def docs(owner, repo, versions, seen=None, **k):
+        seen.add("2.0.0")
+        return []
+    monkeypatch.setattr(cl, "fetch_github_releases", releases)
+    monkeypatch.setattr(cl, "fetch_docs_release_notes", docs)
+    monkeypatch.setattr(cl, "fetch_raw_changelog", lambda *a, **k: "2.0.0\n-----\n\n- Removed ``old_api``.\n")
+    monkeypatch.setattr(cl, "fetch_migration_guides", lambda *a, **k: [])
+    monkeypatch.setattr(cl, "get_pypi_version_info", lambda *a: {"info": {"description": ""}})
+    r = cl.collect_changes("pkg", "1.0.0", "2.0.0")
+    assert "changelog file" in r.sources_ok
+    assert [(e.api, e.version) for e in r.entries] == [("old_api", "2.0.0")]
+    assert r.versions_read == ["2.0.0"]
+
 # ── concurrent probing ────────────────────────────────────────────────────────
 
 def test_parallel_keeps_order_and_returns_errors():

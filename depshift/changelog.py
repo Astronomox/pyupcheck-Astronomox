@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 
 import httpx
 
+from depshift import shared_index
 from depshift.cache import DEFAULT_TTL, IMMUTABLE_TTL, LOCATION_TTL, NOTES_TTL, cache_get, cache_set
 from depshift.http import TooLarge, http_get
 from depshift.release_notes import (  # the parsing layer
@@ -345,7 +346,7 @@ def fetch_github_releases(owner: str, repo: str, token: str | None = None) -> li
             return feed
         raise RuntimeError("HTTP 403: GitHub API rate limit reached")
 
-    releases = []
+    releases: list[dict] = []
     page = 1
     while page <= 5:  # cap at 5 pages
         url = f"{GITHUB_RELEASES_API.format(owner=owner, repo=repo)}?per_page=50&page={page}"
@@ -366,9 +367,10 @@ def fetch_github_releases(owner: str, repo: str, token: str | None = None) -> li
                 resp.raise_for_status()
             break
         batch = resp.json()
-        if not batch:
+        if not batch or not isinstance(batch, list):
             break
-        releases.extend(batch)
+        # only what is read of each, not its author, assets and links
+        releases.extend({k: r.get(k) for k in ("tag_name", "name", "body")} for r in batch if isinstance(r, dict))
         page += 1
     if releases:
         cache_set(key, releases)
@@ -999,6 +1001,10 @@ def collect_changes(package: str, current_version: str, target_version: str,
     failed: list[str] = []
     all_entries: list[ChangeEntry] = []
     versions_seen: set = set()  # versions whose notes were read, changes or not
+    # the docs thread's own, added once it is done: shared, the changelog
+    # file was read or not depending on which thread finished first, and
+    # reading the set while that thread added to it could raise
+    docs_seen: set = set()
 
     try:
         pypi_info = get_pypi_info(package)
@@ -1006,6 +1012,7 @@ def collect_changes(package: str, current_version: str, target_version: str,
         return ChangeReport([], [], [f"PyPI metadata ({_short_err(e)})"])
 
     repo_info = extract_github_repo(pypi_info)
+    shared_index.seed(package, repo_info)  # the shared index's copy of these notes, if it has one
     # notes cached before the target came out can't describe it
     released = release_time(pypi_info, target_version)
     note_release(f"pkg:{package}", released)
@@ -1021,7 +1028,7 @@ def collect_changes(package: str, current_version: str, target_version: str,
             f_releases = pool.submit(fetch_github_releases, owner, repo, token=github_token)
             f_docs = pool.submit(fetch_docs_release_notes, owner, repo,
                                  _docs_versions(pypi_info, current_version, target_version, lookback),
-                                 seen=versions_seen)
+                                 seen=docs_seen)
             f_guides = pool.submit(fetch_migration_guides, owner, repo, current_version, target_version,
                                    in_range)
         f_desc = pool.submit(get_pypi_version_info, package, target_version)
@@ -1060,6 +1067,7 @@ def collect_changes(package: str, current_version: str, target_version: str,
             # CHANGES file (Pillow, NumPy, pandas), so read them too
             try:
                 docs = f_docs.result()
+                versions_seen |= docs_seen
                 if docs is not None:
                     ok.append("docs release notes")
                     all_entries.extend(docs)
