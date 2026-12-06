@@ -107,3 +107,11 @@ def test_terminal_output_keeps_cell_prefix_and_cleans_notes(capsys):
     out = capsys.readouterr().out
     assert "[cell 3] x = np.float_(3)" in out
     assert "Removed `np.float_` [bold]." in out and ":pr:" not in out
+
+
+def test_what_a_cell_line_does_next_with_an_object(tmp_path):
+    # merged like a file's: going on to a member, then passing it on
+    path = write_nb(tmp_path, "import numpy as np", "np.linalg.norm([1])\nnp.linalg.norm([1]); f(np.linalg)")
+    then = {(u.cell_line, u.attr_chain): u.then for u in scan_notebook(str(path), "numpy")}
+    assert then[(1, "numpy.linalg")] == "."
+    assert then[(2, "numpy.linalg")] is None

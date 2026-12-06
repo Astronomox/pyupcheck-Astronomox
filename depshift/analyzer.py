@@ -80,6 +80,11 @@ def _facts(api: str, description: str) -> _Facts:
     )
 
 
+_STAR_IMPORT = re.compile(r"\bimport\s*\*")
+# what indexing an object (``obj[...]``, ``obj[...] = v``, ``del obj[...]``) uses
+_ITEM_ACCESS = frozenset({"__getitem__", "__setitem__", "__delitem__", "__class_getitem__"})
+
+
 def match_usage_to_change(usage: Usage, change: ChangeEntry,
                           package: str | Iterable[str]) -> Risk | None:
     """Check if a usage is affected by a change.
@@ -168,13 +173,21 @@ def match_usage_to_change(usage: Usage, change: ChangeEntry,
     if _names(usage_api, change_api, package):
         return Risk(usage=usage, change=change, severity=sev())
 
-    # change is a child of something the usage touches. Not for a class:
-    # using ``FastAPI`` doesn't use ``FastAPI.openapi_prefix``; if your code
-    # used the member (or passed it), it is matched directly above
-    owner = change_api.rsplit(".", 1)[0]
-    if change_api.startswith(f"{usage_api}.") and not owner.rsplit(".", 1)[-1][:1].isupper():
-        severity = "warning"
-        return Risk(usage=usage, change=change, severity=severity)
+    # change is a child of something the usage touches. Not through a class:
+    # using ``FastAPI`` doesn't use ``FastAPI.openapi_prefix``, and
+    # ``pd.Series(...)`` doesn't use ``Series.str.__iter__``; if your code
+    # used the member (or passed it), it is matched directly above. Nor for
+    # a line that names the module or object only to use a member: each
+    # member the code uses is a usage of its own, matched directly ("import
+    # matplotlib.pyplot as plt" doesn't use pyplot.register_cmap; the
+    # "names.str" in "names.str.capitalize()" doesn't iterate, nor does
+    # "monte.str[0:3]", which indexes). A star import's names aren't usages
+    # of their own, and "for ch in names.str" may well iterate, so those stay
+    owner, member = change_api.rsplit(".", 1)
+    through = owner.split(".")[usage_api.count("."):]  # the usage's name, down to the owner
+    if change_api.startswith(f"{usage_api}.") and not any(p[:1].isupper() for p in through) \
+            and _may_use_any_member(usage, member):
+        return Risk(usage=usage, change=change, severity="warning")
 
     # release notes often name things bare ("``BaseResponse`` is removed"):
     # match the name your code uses, wherever it lives in the package, when
@@ -198,6 +211,16 @@ def _passes(code: str, value: str) -> bool:
         inner = value[1:-1]
         return f'"{inner}"' in code or f"'{inner}'" in code
     return re.search(rf"\b{value}\b", code) is not None
+
+
+def _may_use_any_member(usage: Usage, member: str) -> bool:
+    """Might this line use ``member`` of what it names without naming the
+    member itself?"""
+    if usage.usage_type == "import":
+        return bool(_STAR_IMPORT.search(usage.code))
+    if usage.then == ".":
+        return False
+    return usage.then != "[]" or member in _ITEM_ACCESS
 
 
 _FACTORY = re.compile(r"(?:create|make|new|build|open)_?([A-Za-z]\w*)")

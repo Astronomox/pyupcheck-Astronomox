@@ -33,6 +33,11 @@ class Usage:
     # s = requests.Session() goes through requests.Session. A change to what
     # made the object is the making line's, not this one's
     held: str | None = None
+    # what the line does with the object right after naming it, when that is
+    # all it does with it there: "." goes on to a member, a usage of its own
+    # ("names.str" in "names.str.upper()"); "[]" indexes it ("monte.str[0:3]").
+    # None: anything else (passes it on, iterates over it, compares it, ...)
+    then: str | None = field(default=None, compare=False)
 
 
 # statements live only in these lists (a module's or block's body, an except
@@ -192,6 +197,7 @@ class PackageVisitor(ast.NodeVisitor):
         self._dotted = False  # some objects are reached through a module (ext.db)
         self._heads: set[str] = set()  # the names of those modules (ext)
         self._call_funcs: set[int] = set()  # Name nodes already recorded as calls
+        self._then: dict[int, str] = {}  # node -> what its parent does with it ("." or "[]")
         # light inference, filled by prepare() before the walk
         self.func_returns: dict[str, str] = {}             # user function -> package class it returns
         self.method_returns: dict[str, str] = {}           # the same for methods, called as self.x()
@@ -618,6 +624,7 @@ class PackageVisitor(ast.NodeVisitor):
             root = root.value
         if isinstance(root, ast.Name):
             self._call_funcs.add(id(root))  # part of a longer chain, recorded there
+        then = self._then.pop(id(node), None)
         chain, held = self._resolve(node)
         if chain and self._is_package_ref(chain):
             self.usages.append(Usage(
@@ -627,12 +634,23 @@ class PackageVisitor(ast.NodeVisitor):
                 attr_chain=chain,
                 usage_type="attribute_access",
                 held=held,
+                then=then,
             ))
+        if isinstance(node.value, (ast.Attribute, ast.Call)):
+            # "df.groupby('key').sum()": what groupby returned goes on to sum,
+            # recorded through the call (DataFrame.groupby.sum)
+            self._then[id(node.value)] = "."
+        self.generic_visit(node)
+
+    def visit_Subscript(self, node: ast.Subscript):
+        if isinstance(node.value, (ast.Attribute, ast.Name)):
+            self._then[id(node.value)] = "[]"
         self.generic_visit(node)
 
     def visit_Name(self, node: ast.Name):
         """A from-imported name used on its own: a base class, an argument,
         a decorator, a value (``class S(BaseSettings)``, ``f(Markup)``)."""
+        then = self._then.pop(id(node), None)
         if not isinstance(node.ctx, ast.Load) or id(node) in self._call_funcs:
             return
         full = self.from_imports.get(node.id)
@@ -641,10 +659,14 @@ class PackageVisitor(ast.NodeVisitor):
                 file=self.filepath, line=node.lineno, col=node.col_offset,
                 code=self.lines[node.lineno - 1].strip(),
                 attr_chain=full, usage_type="attribute_access",
+                then=then,
             ))
 
     def visit_Call(self, node: ast.Call):
         self._call_funcs.add(id(node.func))
+        then = self._then.pop(id(node), None)
+        if then is not None:
+            self._then[id(node.func)] = then  # the callee, recorded again as an attribute
         chain, held = self._resolve(node.func)
         if chain and self._is_package_ref(chain):
             kwargs = [kw.arg for kw in node.keywords if kw.arg]
@@ -657,6 +679,7 @@ class PackageVisitor(ast.NodeVisitor):
                 call_args=[f"pos:{len(node.args)}"],
                 kwargs=kwargs,
                 held=held,
+                then=then,
             ))
 
         # getattr(np, "float_") reads np.float_. With a default
@@ -1482,14 +1505,26 @@ def scan_file(filepath: str, package_name: PackageNames, project_objects: dict[s
         found.extend(visitor.usages)
 
     # dedupe by (file, line, attr_chain)
-    seen: set[tuple] = set()
+    kept: dict[tuple, Usage] = {}
     deduped: list[Usage] = []
     for u in found:
         key = (u.file, u.line, u.attr_chain)
-        if key not in seen:
-            seen.add(key)
+        if _kept(kept, key, u):
             deduped.append(u)
     return deduped
+
+
+def _kept(kept: dict[tuple, Usage], key: tuple, u: Usage) -> bool:
+    """Keep the first usage of a name on a line. When the line does other
+    things with it too ("names.str.upper(); zip(names.str)"), it isn't only
+    going on to a member or indexing it."""
+    first = kept.get(key)
+    if first is None:
+        kept[key] = u
+        return True
+    if first.then != u.then:
+        first.then = None
+    return False
 
 
 def scan_notebook(filepath: str, package_name: PackageNames, text: str | None = None) -> list[Usage]:
@@ -1519,16 +1554,14 @@ def scan_notebook(filepath: str, package_name: PackageNames, text: str | None = 
     lines = nb.source.splitlines()
     outline = _Outline(tree)
     usages: list[Usage] = []
-    seen: set[tuple] = set()
+    kept: dict[tuple, Usage] = {}
     for name in names:
         visitor = PackageVisitor(name, lines, filepath)
         visitor.prepare(tree, outline)
         visitor.visit(tree)
         for u in visitor.usages:
-            key = (u.line, u.attr_chain)
-            if key in seen:
+            if not _kept(kept, (u.line, u.attr_chain), u):
                 continue
-            seen.add(key)
             u.cell, u.cell_line = nb.locate(u.line)
             u.line = nb.file_line(u.cell, u.cell_line)
             u.code = f"[cell {u.cell}] {u.code}"
