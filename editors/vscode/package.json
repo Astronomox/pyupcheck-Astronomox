@@ -4,6 +4,7 @@
   "description": "See the lines of your Python code that a dependency upgrade breaks, and fix them with pyupcheck migrate.",
   "version": "0.2.0",
   "publisher": "astronomox",
+  "author": {"name": "Oriola Abdullahi Adeola"},
   "license": "MIT",
   "repository": {
     "type": "git",
