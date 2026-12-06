@@ -208,6 +208,18 @@ def test_only_what_is_read_of_each_release_is_kept(monkeypatch):
     assert net.count(api) == 3  # a page that isn't a list ends the listing
 
 
+def test_releases_a_later_page_of_which_failed_are_not_cached_as_all_of_them(monkeypatch):
+    api = "https://api.github.com/repos/o/r/releases?per_page=50&page="
+    first = [{"tag_name": f"v1.{i}.0", "name": "", "body": ""} for i in range(50)]
+    net = Net(monkeypatch, {api + "1": R(200, first), api + "2": R(502)})
+    assert len(cl.fetch_github_releases("o", "r")) == 50  # what came, for this run
+    assert cache.cache_get("gh-releases:o/r") is None  # the older releases aren't gone for a week
+    net.routes[api + "2"] = R(200, [])
+    assert len(cl.fetch_github_releases("o", "r")) == 50
+    assert len(cache.cache_get("gh-releases:o/r")) == 50
+    assert net.count(api) == 4  # asked again
+
+
 def test_a_changelog_link_that_redirects_forever_is_remembered(monkeypatch):
     info = {"info": {"project_urls": {"Changelog": "https://docs.example.org/latest/changelog/"}}}
     urls = cl.changelog_link_candidates(info)

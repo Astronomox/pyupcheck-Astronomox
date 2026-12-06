@@ -8,6 +8,7 @@ import json
 import os
 import re
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -323,6 +324,25 @@ def test_build_starts_from_the_previous_index_and_keeps_what_it_cannot_read(buil
     assert old in keep and "x.0123456789abcdef.json.gz" in keep  # last build's, for older manifests
     assert manifest["packages"]["x"][0] != "x.0123456789abcdef.json.gz"
     assert os.path.exists(out / "files" / manifest["packages"]["x"][0])
+
+
+def test_a_link_that_refuses_the_builder_is_not_published_as_no_changelog(builder, monkeypatch):
+    """Sites refuse machines in datacenters that they let people through
+    to: a 403 the builder gets isn't recorded as "no changelog". A check
+    still remembers its own refusals, and the builder a 404."""
+    out, _checks = builder
+    info = {"info": {"project_urls": {"Changelog": "https://example.org/CHANGES.md"}}}
+    answer = [403]
+    monkeypatch.setattr(cl, "http_get", lambda url, **kw: SimpleNamespace(
+        status_code=answer[0], headers={"content-type": "text/html"}, text=""))
+    assert cl.fetch_linked_changelog("a", info) is None
+    assert cache.cache_get("linked-changelog2:a") == ""  # a check's own refusal
+    si.build(["x"], str(out), previous=None, log=lambda m: None)
+    assert cl.fetch_linked_changelog("b", info) is None
+    assert cache.cache_get("linked-changelog2:b") is None  # the builder's: asked again
+    answer[0] = 404
+    assert cl.fetch_linked_changelog("b", info) is None
+    assert cache.cache_get("linked-changelog2:b") == ""
 
 
 def test_build_stops_reading_at_its_deadline(builder, index):

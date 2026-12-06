@@ -365,6 +365,8 @@ def fetch_github_releases(owner: str, repo: str, token: str | None = None) -> li
                 if feed:
                     return feed
                 resp.raise_for_status()
+            if page > 1:
+                return releases  # a later page failed: these, but not cached as all of them
             break
         batch = resp.json()
         if not batch or not isinstance(batch, list):
@@ -597,6 +599,12 @@ def changelog_link_candidates(pypi_info: dict) -> list[str]:
     return [u for u in dict.fromkeys(out) if u.startswith("https://")]
 
 
+# What a changelog link answers when nothing is there: remembered, not asked
+# again for days. The shared index's builder leaves 403 out: sites also send
+# it to machines in datacenters that they let people through to.
+_NOTHING_THERE: tuple[int, ...] = (404, 400, 403)
+
+
 def fetch_linked_changelog(package: str, pypi_info: dict) -> str | None:
     """The changelog the project links from PyPI, as text (cached)."""
     key = f"linked-changelog2:{package}"
@@ -616,7 +624,7 @@ def fetch_linked_changelog(package: str, pypi_info: dict) -> str | None:
         if resp.status_code == 200 and len(resp.text) > 50 and "html" not in ctype:
             cache_set(key, resp.text)
             return resp.text
-        if resp.status_code not in (404, 400, 403):
+        if resp.status_code not in _NOTHING_THERE:
             errors += 1
     if not errors:
         cache_set(key, "")

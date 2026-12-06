@@ -10,6 +10,11 @@ on:
   schedule:
     - cron: "37 1 * * *"   # daily
   workflow_dispatch:
+    inputs:
+      fresh:
+        description: "Read everything again instead of starting from the published index (after a fix to how it is built)"
+        type: boolean
+        default: false
 
 # least privilege: jobs that need more ask for it themselves
 permissions:
@@ -39,7 +44,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}  # GitHub's API: 1,000 requests an hour with it
           PYUPCHECK_NO_GH_AUTH: "1"
           PYUPCHECK_CACHE_DIR: ${{ runner.temp }}/pyupcheck-cache
-        run: python -m depshift.shared_index build shared-index/packages.txt _index --minutes 45
+          FRESH: ${{ inputs.fresh }}  # empty on the daily run
+        run: |
+          args=(shared-index/packages.txt _index --minutes 45)
+          if [ "$FRESH" = true ]; then args+=(--previous ""); fi
+          python -m depshift.shared_index build "${args[@]}"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
