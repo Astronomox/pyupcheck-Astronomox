@@ -1,10 +1,15 @@
 name: Deploy landing page
 
+# Copies the website (index.html) to GitHub Pages. The site is served by
+# Vercel (vercel.json, https://pyupcheck.vercel.app/) and Pages isn't turned
+# on for this repository, so this runs only by hand: run on every push, it
+# failed at deploy-pages ("Ensure GitHub Pages has been enabled"). To publish
+# to Pages too, turn it on (Settings > Pages > Source: GitHub Actions) and add
+# the push trigger back:
+#   push:
+#     branches: [main]
+#     paths: ["index.html"]
 on:
-  push:
-    branches: [main]
-    paths:
-      - "index.html"
   workflow_dispatch:
 
 permissions:
