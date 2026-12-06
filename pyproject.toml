@@ -38,7 +38,7 @@ ui = ["textual>=1.0"]
 pyupcheck = "depshift.cli:main"
 
 [project.urls]
-Homepage = "https://astronomox.github.io/pyupcheck-Astronomox/"
+Homepage = "https://pyupcheck.vercel.app/"
 Repository = "https://github.com/Astronomox/pyupcheck-Astronomox"
 Issues = "https://github.com/Astronomox/pyupcheck-Astronomox/issues"
 Author = "https://abdullahioriola.vercel.app/"

@@ -36,7 +36,8 @@ saleor keeps its dependencies current: 54 of the 103 have a newer release, none 
 - **Large projects are scanned fast.** On saleor every package scan took about 30 s; `check-all` of all 103 dependencies took about 50 minutes and now takes about a minute (47 to 65 s here, `--deep` included). A module that never names the package is skipped unparsed, the project's objects and imports come from one parse per run, and a scan is reused while the files are unchanged. `check-all` on the notebooks went from 4 min 43 s to about 20 s. Notebooks holding images are read 8x faster
 - **Objects are followed further:** through the project's own factories (`def make_db(): return SQLAlchemy()`, `-> Engine` annotations), module aliases (`import app.extensions as ext`; `ext.db.Column`) and objects that hand out another package's names (`get_db().Column`). On saleor this follows 1,946 more uses of GraphQL enums declared `Final[graphene.Enum]` and reads 633 `from_enum` chains as the enum they make. It also finds 12 `Schema.get_type`, 2 `relay.Connection.edges`, 61 Django, 10 Stripe and 4 Celery uses that were missed, and drops 84 wrong attributions (81 graphene `Field`/`String`, 3 Django)
 - The website's "About the creator" heading reads "Meet the creator." instead of a description the creator's portfolio doesn't give
-- The website and README count the benchmark's 9 negative controls (they said 8 since 0.8.3, when all 9 were added) and give the release-notes rate as about 87%. The README's status line now gives the Flask app's current result (17 breaking lines and 2 deprecated, the same as 0.23.3 reports; it said 15) and the two projects above
+- The website and README count the benchmark's 9 negative controls (they said 8 since 0.8.3, when all 9 were added) and give the release-notes rate as about 87%. The README's opening and status line now give the Flask app's current result (17 breaking lines and 2 deprecated, the same as 0.23.3 reports; it said 15) and its status line the two projects above. Its header no longer names a latest version (it said 0.21.0); the PyPI badge shows the current one
+- PyPI's Homepage link pointed to a GitHub Pages address that was never published (404 for every release so far). It now points to the website, https://pyupcheck.vercel.app/
 
 ### Added
 - A package name or version copied from the docs as a placeholder (`pyupcheck check {package}`) gets a hint ("replace it with a package name, like: pyupcheck check requests") instead of a PyPI lookup for `{package}`
@@ -45,6 +46,7 @@ saleor keeps its dependencies current: 54 of the 103 have a newer release, none 
 - Benchmark: release notes alone catch 86.9% of breaking lines (83.2% in 0.23.3), with no false alarms; `--deep` and the notes together 100%; `migrate` 8 of 8
 - The banner screen test waits for what it expects instead of sleeping, and gives the child process an explicit environment (GNU readline sets `COLUMNS` and `LINES` with C `setenv`, which is how CI's terminal size reached it)
 - Tests never reuse another test's remembered scans
+- The workflow that copies the website to GitHub Pages runs only by hand. Pages isn't turned on for the repository, so all 16 of its runs since it was added in August failed; the site is served by Vercel
 
 ## [0.23.3] - 2026-12-05
 

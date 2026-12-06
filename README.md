@@ -9,12 +9,12 @@
 
 <p align="center"><img src="docs/check-all.svg" alt="pyupcheck check-all --deep: flask and numpy upgrades break 3 lines, requests and click are safe, and it prints the migrate commands that fix them" width="820"></p>
 
-- **Accurate:** on 56 real upgrades (Django, Flask, NumPy, pandas, Pydantic, SQLAlchemy and more), deep mode catches **100%** of breaking lines with **no false alarms**. On a real 2018 Flask app upgraded to today's releases, it reports 15 breaking lines, each confirmed by running the new versions.
+- **Accurate:** on 56 real upgrades (Django, Flask, NumPy, pandas, Pydantic, SQLAlchemy and more), deep mode catches **100%** of breaking lines with **no false alarms**. On a real 2018 Flask app upgraded to today's releases, it reports 17 breaking lines and 2 deprecated ones, each confirmed against the new versions.
 - **Fixes, not just warnings:** `pyupcheck migrate` rewrites moved names, renamed arguments and keyword-only calls, checked against the new version's real API.
 - **Wide reach:** **96.7%** of the 1,000 most-downloaded PyPI packages can be deep-checked. It works with pip, uv, Poetry, PDM, Pipenv, conda and pixi, plus Jupyter notebooks.
 - **Fits your workflow:** a GitHub Action that comments on dependency PRs, `watch` mode, and a VS Code extension.
 
-Website: [pyupcheck.vercel.app](https://pyupcheck.vercel.app) · Changes: [CHANGELOG.md](CHANGELOG.md) · Latest: **0.21.0**
+Website: [pyupcheck.vercel.app](https://pyupcheck.vercel.app) · Changes: [CHANGELOG.md](CHANGELOG.md)
 
 ## Install
 
