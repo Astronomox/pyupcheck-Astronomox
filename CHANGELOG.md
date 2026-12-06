@@ -2,7 +2,7 @@
 
 All notable changes to pyupcheck are documented here.
 
-## [Unreleased]
+## [0.24.0] - 2026-12-06
 
 Checked end to end on two real projects: the [Python Data Science Handbook](https://github.com/jakevdp/PythonDataScienceHandbook)'s notebooks (pandas 0.18 → 3.1, NumPy 1.11 → 2.5, scikit-learn 0.17 → 1.9, Matplotlib 1.5 → 3.11, SciPy 0.17 → 1.18, seaborn 0.7 → 0.13) and [saleor](https://github.com/saleor/saleor), a Django e-commerce platform (4,390 Python files, 103 dependencies).
 

@@ -468,6 +468,7 @@ What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)):
 
 | Version | Date | Highlights |
 |---|---|---|
+| 0.24.0 | 2026-12-06 | Checked end to end on the Python Data Science Handbook's notebooks and on saleor: with `--deep`, 124 breaking findings instead of 817, each checked; release notes read more precisely (86.9% of benchmark breaks, from 83.2%); lines aren't blamed for members they don't use or for what made their object; `check-all` on a 4,390-file project in about a minute instead of about 50 minutes; objects followed through factories and module aliases |
 | 0.23.3 | 2026-12-05 | Example commands use a `{package}` placeholder on the website and in the banner |
 | 0.23.2 | 2026-12-05 | About the creator on the website and README; the banner and PyPI name Oriola Abdullahi Adeola, with Astronomox linking to the portfolio |
 | 0.23.1 | 2026-11-29 | Full-screen banner no longer leaves earlier frames on screen (a 0.22.1 regression); a terminal-emulator test guards it |
