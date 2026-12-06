@@ -93,7 +93,7 @@ def test_passing_a_parameter_a_vague_note_names_is_a_mention_not_a_break():
 
 
 def test_sphinx_section_links_are_not_apis():
-    from depshift.changelog import _extract_marked_apis
+    from depshift.release_notes import _extract_marked_apis
     line = ("A consequence of the change described at :ref:`change_12168` is that "
             ":paramref:`_orm.mapped_column.default` remains mapped; see :doc:`orm/dataclasses`.")
     apis = _extract_marked_apis(line)

@@ -23,7 +23,7 @@ def render_markdown(results: list[dict]) -> str:
 
     Release notes, versions and code are untrusted text: they're made inert
     (no HTML, links, images or mentions, and code can't break out of its span)."""
-    from depshift.changelog import clip
+    from depshift.release_notes import clip
     from depshift.safe import md_code, md_text
     lines = [
         "# pyupcheck report",

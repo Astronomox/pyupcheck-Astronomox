@@ -8,6 +8,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from click.testing import CliRunner
 
@@ -193,6 +194,20 @@ def test_a_project_with_the_layout_is_read_for_every_feature_release(monkeypatch
     assert net.count("api_changes_3.8.1") == 0  # only feature releases have one
 
 
+
+def test_a_changelog_link_that_redirects_forever_is_remembered(monkeypatch):
+    info = {"info": {"project_urls": {"Changelog": "https://docs.example.org/latest/changelog/"}}}
+    urls = cl.changelog_link_candidates(info)
+    net = Net(monkeypatch, {u: httpx.TooManyRedirects("loop") for u in urls})
+    assert cl.fetch_linked_changelog("x", info) is None
+    assert cl.fetch_linked_changelog("x", info) is None
+    assert len(net.calls) == len(urls)  # asked once, then remembered as no changelog
+    net = Net(monkeypatch, {u: httpx.ConnectTimeout("slow") for u in urls})
+    cl.fetch_linked_changelog("y", info)
+    cl.fetch_linked_changelog("y", info)
+    assert len(net.calls) == 2 * len(urls)  # a timeout proves nothing: asked again
+
+
 # ── the cache ─────────────────────────────────────────────────────────────────
 
 def test_an_entry_written_before_since_is_stale_but_kept():
@@ -202,19 +217,32 @@ def test_an_entry_written_before_since_is_stale_but_kept():
     assert cache.cache_get("k") == 1
 
 
-def test_the_cache_drops_least_recently_used_entries_over_its_limit():
-    d = cache.CACHE_DIR
-    d.mkdir(parents=True, exist_ok=True)
+def test_the_cache_drops_least_recently_used_entries_over_its_limit(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(cache, "_now", lambda: clock[0])
+    value = os.urandom(600).hex()  # barely compresses
     for i in range(10):
-        p = d / f"{i:02d}.json"
-        p.write_text("x" * 1000)
-        os.utime(p, (1000 + i, 1000 + i))
-    tmp = d / "a.123.456.tmp"  # left by a crashed run
-    tmp.write_text("x")
-    os.utime(tmp, (1000, 1000))
-    assert cache.prune(limit=5000) == 8
-    assert sorted(p.name for p in d.glob("*.json")) == ["07.json", "08.json", "09.json"]
-    assert not tmp.exists()
+        clock[0] += 10_000
+        cache.cache_set(f"{i:02d}", value)
+    clock[0] += 10_000
+    assert cache.cache_get("00", ttl=10**9) == value  # used again: kept
+    count, size = cache.usage()
+    assert count == 10
+    assert cache.prune(limit=size // 2) == 7  # down to three quarters of the limit
+    assert [k for k in (f"{i:02d}" for i in range(10)) if cache.cache_get(k, ttl=10**9)] == ["00", "08", "09"]
+
+
+def test_files_older_versions_left_are_removed_when_the_database_is_made():
+    d = cache.CACHE_DIR
+    d.mkdir(parents=True)
+    old = d / ("ab" * 16 + ".json")
+    crashed = d / ("cd" * 16 + ".123.456.tmp")
+    other = d / "notes.json"  # not named like pyupcheck's: kept
+    for p in (old, crashed, other):
+        p.write_text("{}")
+    cache.cache_set("k", 1)
+    assert not old.exists() and not crashed.exists() and other.exists()
+    assert cache.cache_get("k") == 1
 
 
 # ── what you see ──────────────────────────────────────────────────────────────

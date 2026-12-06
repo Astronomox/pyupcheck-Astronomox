@@ -244,7 +244,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: Astronomox/pyupcheck-Astronomox@v0.24.0
+      - uses: Astronomox/pyupcheck-Astronomox@v0.25.0
         # with:
         #   fail-on: breaking   # make the check fail on breaking usages
         #   deep: "false"       # changelog only (faster)
@@ -355,7 +355,7 @@ It also works where there's no code to diff directly. Type stub packages (`types
 - Polite with the network: at most 8 requests to a host at a time, a single retry after HTTP 429, and one listing call per repository when a GitHub token is set
 - Works for any PyPI package: resolves import names (`pyyaml` -> `yaml`), namespace packages, C extensions, `src/` layouts
 - Parses requirements*.txt, pyproject.toml, Pipfile, setup.cfg, setup.py, environment.yml
-- Response cache, each kind kept as long as it stays true: PyPI's version lists 24 hours, release notes 7 days or until a newer release, where a project keeps its notes 30 days, what a published release contains 90 days. It stays under 300 MB, dropping what was used least recently (`--no-cache` to bypass, `cache-clear` to wipe)
+- Response cache in one compressed SQLite database, each kind of data kept as long as it stays true: PyPI's version lists 24 hours, release notes 7 days or until a newer release, where a project keeps its notes 30 days, what a published release contains 90 days. It stays under 300 MB, dropping what was used least recently (`--no-cache` to bypass, `cache-clear` to wipe)
 - Severity filtering with `--min-severity`
 - Quiet mode (`-q`) for hooks and scripts
 
@@ -468,6 +468,7 @@ What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)):
 
 | Version | Date | Highlights |
 |---|---|---|
+| 0.26.0 | 2026-12-06 | The cache is one compressed SQLite database: 2.2 MB in one file instead of 13.5 MB in 255 for 69 dependencies; a changelog link that always fails is remembered; reading release notes is its own module |
 | 0.25.0 | 2026-12-06 | Fewer, smaller requests: a cold `check-all --deep` of 69 dependencies makes 898 instead of 1,646 and downloads 11.2 MB instead of 18.1 MB; a refused listing is asked for once; packages your code doesn't import cost two small requests; cached notes are read again after a release; `pyupcheck help`; the table counts lines, like the details |
 | 0.24.0 | 2026-12-06 | Checked end to end on the Python Data Science Handbook's notebooks and on saleor: with `--deep`, 124 breaking findings instead of 817, each checked; release notes read more precisely (86.9% of benchmark breaks, from 83.2%); lines aren't blamed for members they don't use or for what made their object; `check-all` on a 4,390-file project in about a minute instead of about 50 minutes; objects followed through factories and module aliases |
 | 0.23.3 | 2026-12-05 | Example commands use a `{package}` placeholder on the website and in the banner |

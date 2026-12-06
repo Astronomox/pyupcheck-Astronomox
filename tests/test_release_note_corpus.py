@@ -9,13 +9,15 @@ import time
 
 from depshift.analyzer import match_usage_to_change
 from depshift.changelog import (
+    _promote_named_removals,
+    _promote_scheduled_removals,
+    _promote_swept_deprecations,
+)
+from depshift.release_notes import (
     _SWEEP,
     ChangeEntry,
     _classify_item,
     _members_of,
-    _promote_named_removals,
-    _promote_scheduled_removals,
-    _promote_swept_deprecations,
     parse_changelog_text,
 )
 from depshift.scanner import Usage

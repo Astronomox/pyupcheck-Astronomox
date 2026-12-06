@@ -932,7 +932,7 @@ def test_short_names_in_list_inherit_first_module():
 
 
 def test_qualified_advice_is_not_a_drop_in_replacement():
-    from depshift.changelog import _classify_item
+    from depshift.release_notes import _classify_item
     got = {e.api: e.replacement for e in _classify_item(
         "``np.asfarray`` has been removed. Use ``np.asarray`` with a proper dtype instead.", "removed", "2.0")}
     assert got == {"np.asfarray": None}
