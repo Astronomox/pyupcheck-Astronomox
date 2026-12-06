@@ -149,3 +149,54 @@ def test_namespace_packages_are_separate():
     assert match_precise([usage], [change], ["google.protobuf"]) == []
     hit = make_usage("google.protobuf.Message")
     assert len(match_precise([hit], [change], ["google.protobuf"])) == 1
+
+
+# ── a name shared with something removed ─────────────────────────────────────
+
+def _surface(version, functions=(), classes=(), modules=("pkg",), exports=None):
+    from depshift.apisurface import APISurface, FuncSig
+    s = APISurface(version=version, modules=set(modules), classes=set(classes))
+    s.functions = {f: FuncSig(name=f, params=[]) for f in functions}
+    s.exports = {m: set(names) for m, names in (exports or {}).items()}
+    return s
+
+
+def test_a_method_is_not_a_removed_function_of_the_same_name():
+    """pandas 0.18 -> 3.1 with --deep: ``pandas.core.common.isnull`` went, and
+    ``Series.isnull``, ``df.index`` and ``Index.union`` were reported as
+    breaking with it. Only the paths the old version had match."""
+    from depshift.apisurface import diff_surfaces
+    mods = ("pkg", "pkg.core", "pkg.core.common", "pkg.core.missing", "pkg.core.series", "pkg.io.constants")
+    old = _surface("1.0", ["pkg.core.common.isnull", "pkg.core.series.Series.isnull"],
+                   ["pkg.core.series.Series", "pkg.io.constants.index"], mods,
+                   {"pkg": {"isnull", "Series"}})
+    new = _surface("2.0", ["pkg.core.missing.isnull", "pkg.core.series.Series.isnull"],
+                   ["pkg.core.series.Series"], [m for m in mods if m != "pkg.core.common"],
+                   {"pkg": {"isnull", "Series"}})
+    changes = diff_surfaces(old, new)
+    usages = [make_usage("pkg.Series.isnull"), make_usage("pkg.read_csv.index", usage_type="attribute_access"),
+              make_usage("pkg.DataFrame.index", usage_type="attribute_access"), make_usage("pkg.isnull"),
+              make_usage("pkg.io.constants.index")]
+    hit = {r.usage.attr_chain for r in match_precise(usages, changes, "pkg")}
+    # pkg.isnull still works; only the removed class's own path breaks
+    assert hit == {"pkg.io.constants.index"}
+
+
+def test_a_re_export_the_old_version_had_still_matches():
+    """``requests.get`` is ``requests.api.get``: removing it breaks both paths.
+    So does ``numpy.product``, whose re-export NumPy 1.26 builds at run time
+    (``__all__ += fromnumeric.__all__``): any module of the old version can
+    have re-exported it."""
+    from depshift.apisurface import diff_surfaces
+    old = _surface("1.0", ["requests.api.get"], modules=("requests", "requests.api"),
+                   exports={"requests": {"get"}})
+    new = _surface("2.0", modules=("requests", "requests.api"))
+    changes = diff_surfaces(old, new)
+    hit = match_precise([make_usage("requests.get"), make_usage("requests.Session.get")], changes, "requests")
+    assert [r.usage.attr_chain for r in hit] == ["requests.get"]
+    old = _surface("1.26", ["numpy.core.fromnumeric.product"],
+                   modules=("numpy", "numpy.core", "numpy.core.fromnumeric"))
+    new = _surface("2.0", modules=("numpy", "numpy.core", "numpy.core.fromnumeric"))
+    hit = match_precise([make_usage("numpy.product"), make_usage("numpy.ndarray.product")],
+                        diff_surfaces(old, new), "numpy")
+    assert [r.usage.attr_chain for r in hit] == ["numpy.product"]

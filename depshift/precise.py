@@ -123,12 +123,20 @@ def match_precise(usages: list[Usage], changes: list[APIChange],
         owner = getattr(c, "member_of", None)
         parts = usage.attr_chain.split(".")
         if owner is None:
-            # module-level API: the usage must not be a method call on a class
-            return True
+            # module-level API: reached as ``<module>.<name>`` (where it is
+            # defined, or a module that re-exports it), never through a class
+            # or an object. ``pandas.Series.isnull`` and ``df.index`` share a
+            # name with removed internals (``pandas.core.common.isnull``,
+            # ``...sas_constants.index``) and are something else
+            modules = getattr(c, "old_modules", None)
+            return not modules or usage.attr_chain.rpartition(".")[0] in modules
         if len(parts) < 2:
             return False
-        # pkg.Engine.execute, or e.execute() where e = create_engine() -> Engine
-        return parts[-2] == owner or (returns or {}).get(parts[-2]) == owner
+        # pkg.Engine.execute, or e.execute() where e = create_engine() -> Engine;
+        # or a subclass that inherited it (TfidfVectorizer from CountVectorizer)
+        heirs = getattr(c, "inherited_by", None) or frozenset()
+        cls = (returns or {}).get(parts[-2], parts[-2])
+        return parts[-2] == owner or cls == owner or parts[-2] in heirs or cls in heirs
 
     def strict_pick(candidates, usage):
         """Exact path, or the package-root re-export (``pkg.NAME``)."""

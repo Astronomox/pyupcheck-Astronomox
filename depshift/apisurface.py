@@ -64,6 +64,13 @@ class APIChange:
     position: int | None = None     # for became_keyword_only: positional index lost
     still_at: list[str] = field(default_factory=list)  # import paths that keep working
     member_of: str | None = None  # short class name when the API is a method/attribute
+    # for a member: short names of the classes that inherited it from its
+    # class in the old version and don't have it in the new one
+    inherited_by: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False)
+    # for a module-level API: the old version's modules. It is reached as
+    # ``<module>.<name>`` (where it is defined, or a module re-exporting it),
+    # never through a class or an object. Empty: unknown
+    old_modules: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False)
 
 
 MAX_DOWNLOAD_BYTES = 300 * 1024 * 1024  # skip absurdly large distributions
@@ -384,11 +391,15 @@ class _SurfaceVisitor(ast.NodeVisitor):
         return not name.startswith("_") or (name.startswith("__") and name.endswith("__"))
 
     def visit_ClassDef(self, node: ast.ClassDef):
-        if self._depth or not self._public(node.name):
+        if self._depth:
             return
         dotted = ".".join([*self._class_stack, node.name])
+        # a private class too: what it defines is inherited by public ones
+        # (scikit-learn's PCA.transform is _BasePCA's). The diff never
+        # reports a private API itself
         self.classes.add(dotted)
-        self.names.add(node.name)
+        if self._public(node.name):
+            self.names.add(node.name)
         # a base imported under an alias is looked up by its real name, or
         # everything it defines would look removed from the subclass
         self.bases[dotted] = [self._aliases.get(name, name) for name in map(_base_name, node.bases) if name]
@@ -665,7 +676,7 @@ def _resolve_star_imports(surface: APISurface, stars: dict[str, list[tuple[int, 
 
 def extract_surface(package: str, version: str, _follow: bool = True) -> APISurface | None:
     """Download a version and extract its public API surface (cached)."""
-    key = f"surface10:{package}:{version}"
+    key = f"surface11:{package}:{version}"
     cached = cache_get(key)
     if cached is not None:
         surf = APISurface(version=version)
@@ -901,6 +912,49 @@ def _new_home(new: APISurface, old: str, kind: str) -> str | None:
     return hits[0] if len(hits) == 1 else None
 
 
+def _subclasses(surface: APISurface) -> dict[str, list[str]]:
+    """Classes by the short name of each base they name."""
+    def build():
+        idx: dict[str, list[str]] = {}
+        for cls, bases in surface.bases.items():
+            for b in bases:
+                idx.setdefault(b.rsplit(".", 1)[-1], []).append(cls)
+        return idx
+    return _memo(surface, "_idx_subclasses", build)
+
+
+def _inherited_by(old: APISurface, new: APISurface, owner: str, member: str, removed: bool) -> frozenset[str]:
+    """Short names of the classes that got ``member`` from ``owner`` in
+    ``old`` (they don't define it themselves): scikit-learn's
+    ``TfidfVectorizer.get_feature_names`` is ``CountVectorizer``'s. One that
+    has its own in ``new``, or (for a removal) still inherits one, is left
+    out."""
+    found: set[str] = set()
+    seen = {owner}
+    stack = [owner]
+    kids = _subclasses(old)
+    while stack:
+        for sub in kids.get(stack.pop().rsplit(".", 1)[-1], []):
+            if sub in seen or f"{sub}.{member}" in old.functions or f"{sub}.{member}" in old.attributes:
+                continue  # its own member: a change to the base's isn't one to it
+            seen.add(sub)
+            stack.append(sub)
+            there = sub if sub in new.classes else _moved_class(new, sub)
+            if there is not None and (f"{there}.{member}" in new.functions
+                                      or (removed and _inherited(new, there, member) is not None)):
+                continue
+            found.add(sub.rsplit(".", 1)[-1])
+    return frozenset(found)
+
+
+def _moved_class(new: APISurface, old_cls: str) -> str | None:
+    """Where a class that left its module is defined now, in a private
+    module or not: the one class of that name in the same package."""
+    short = old_cls.rsplit(".", 1)[-1]
+    hits = [k for k in _classes_by_short(new).get(short, []) if _package_of(k) == _package_of(old_cls)]
+    return hits[0] if len(hits) == 1 else None
+
+
 def diff_surfaces(old: APISurface, new: APISurface) -> list[APIChange]:
     """Compute precise API changes from old to new surface.
 
@@ -948,6 +1002,25 @@ def diff_surfaces(old: APISurface, new: APISurface) -> list[APIChange]:
                 new_sig = new.functions.get(inherited)
                 if new_sig is None:
                     continue  # became an attribute on a base: still accessible
+        if new_sig is None and parent in old.classes and parent not in new.classes:
+            # a class that moved (scikit-learn's ``dict_vectorizer`` became
+            # ``_dict_vectorizer``) and is still imported from where it was
+            # re-exported: its methods are compared where it lives now
+            home = _moved_class(new, parent)
+            if home is not None:
+                there = f"{home}.{short}" if f"{home}.{short}" in new.functions else _inherited(new, home, short)
+                if there is not None and there not in new.functions:
+                    continue  # an attribute on a base now: still accessible
+                if there is None:
+                    if not (short.startswith("__") and short.endswith("__")):
+                        cls = parent.rsplit(".", 1)[-1]
+                        changes.append(APIChange(
+                            kind="removed_function", api=fname,
+                            detail=f"'{cls}.{short}()' was removed in {new.version}",
+                            member_of=cls, still_at=_still_at(new, short),
+                        ))
+                    continue
+                new_sig = new.functions[there]
         if new_sig is None:
             if short.startswith("__") and short.endswith("__"):
                 continue  # dunders (module __getattr__, __repr__, ...) are not API calls
@@ -997,12 +1070,16 @@ def diff_surfaces(old: APISurface, new: APISurface) -> list[APIChange]:
                     detail=f"'{p}' is now a required argument of '{fname}()' ({new.version})",
                 ))
 
-        # a parameter that used to be positional is now keyword-only
+        # a parameter that used to be positional is now keyword-only, and no
+        # positional parameter takes its place: pandas 3's
+        # ``reindex(labels=None, *, index=None, ...)`` still accepts the one
+        # positional argument ``reindex(index=None, ...)`` did
         old_positional = [x for x in old_sig.params if x not in old_sig.kwonly]
         if old_positional and old_positional[0] in ("self", "cls"):
             old_positional = old_positional[1:]
+        new_positional = [x for x in new_sig.params if x not in new_sig.kwonly and x not in ("self", "cls")]
         for idx, p in enumerate(old_positional):
-            if p in new_sig.kwonly and p not in old_sig.kwonly:
+            if p in new_sig.kwonly and p not in old_sig.kwonly and idx >= len(new_positional):
                 changes.append(APIChange(
                     kind="became_keyword_only", api=fname, param=p, position=idx,
                     detail=f"'{p}' of '{fname}()' is keyword-only since {new.version}: "
@@ -1014,10 +1091,16 @@ def diff_surfaces(old: APISurface, new: APISurface) -> list[APIChange]:
                     detail=f"'{p}' of '{fname}()' is positional-only since {new.version}",
                 ))
 
+    old_modules = frozenset(old.modules)
     for c in changes:
         # constructor changes are reached as pkg.Cls(...), so they aren't "members"
         if c.param is not None and not c.api.endswith(".__init__"):
             c.member_of = _member_of(old, c.api)
+        if c.member_of is None and c.api.removesuffix(".__init__").rpartition(".")[0] in old_modules:
+            c.old_modules = old_modules
+        elif c.member_of is not None and c.kind != "removed_attribute":
+            owner, member = c.api.rsplit(".", 1)
+            c.inherited_by = _inherited_by(old, new, owner, member, removed=c.kind == "removed_function")
 
     # re-exports that disappeared: `from flask import Markup` stops working
     already = {c.api for c in changes}

@@ -314,22 +314,30 @@ def run_check(package: str, target_version: str | None, directory: str,
             except Exception:
                 returns = {}
             precise = match_precise(usages, api_changes, import_names, returns)
-            # dedupe against changelog risks by (file, line, api)
-            existing_keys = {(r.usage.file, r.usage.line, r.usage.attr_chain) for r in risks}
+            # a line the notes already say breaks keeps their finding, which
+            # says more. One they only call deprecated is shown breaking: the
+            # API is gone from the target (scikit-learn's notes deprecate
+            # sklearn.cross_validation in 0.18 and never say it went), and
+            # the notes' explanation and replacement go with the finding
+            noted = {(r.usage.file, r.usage.line, r.usage.attr_chain): r for r in risks}
+            existing_keys = set()
             for pr in precise:
                 key = (pr.usage.file, pr.usage.line, pr.usage.attr_chain)
-                if key in existing_keys:
-                    continue  # changelog already flagged this exact usage
+                note = noted.get(key)
+                if key in existing_keys or (note is not None and note.severity == "breaking"):
+                    continue
                 existing_keys.add(key)
+                said = note is not None and note.severity == "deprecated"
                 precise_findings.append({
                     "file": pr.usage.file, "line": pr.usage.line,
                     **cell_fields(pr.usage),
                     "code": pr.usage.code, "api": pr.usage.attr_chain,
                     "severity": "breaking", "change_kind": pr.change.kind,
-                    "change_description": pr.reason,
+                    "change_description": f"{pr.reason}. {note.change.description}" if said and note else pr.reason,
                     "change_version": target_version,
                     "precise": True, "confidence": "high",
-                    "replacement": getattr(pr.change, "replacement", None),
+                    "replacement": getattr(pr.change, "replacement", None)
+                    or (getattr(note.change, "replacement", None) if said and note else None),
                 })
 
     risk_dicts = [
