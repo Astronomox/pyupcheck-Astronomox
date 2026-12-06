@@ -22,6 +22,7 @@ All notable changes to pyupcheck are documented here.
 
 ### Changed
 - GitHub releases are cached with only what is read of them (tag, title and notes), without their author, assets and links
+- **A project without GitHub releases is no longer asked about on every run.** That it has none is cached until its next release, like the releases of projects that have them. Each such dependency used one of the 60 API requests an hour that GitHub allows without a token, on every run. The shared index now carries this answer too
 
 ## [0.26.0] - 2026-12-06
 

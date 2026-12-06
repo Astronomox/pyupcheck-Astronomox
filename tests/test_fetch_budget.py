@@ -261,6 +261,23 @@ def test_releases_a_later_page_of_which_failed_are_not_cached_as_all_of_them(mon
     assert net.count(api) == 4  # asked again
 
 
+def test_a_project_without_github_releases_is_not_asked_again_each_run(monkeypatch):
+    api = "https://api.github.com/repos/o/r/releases?per_page=50&page="
+    net = Net(monkeypatch, {api + "1": R(200, [])})
+    assert cl.fetch_github_releases("o", "r") == []
+    assert cl.fetch_github_releases("o", "r") == []
+    assert net.count(api) == 1  # of 60 anonymous requests an hour
+    assert cache.cache_get("gh-releases:o/r") == []
+    cl.note_release("o/r", time.time() + 1)  # until a new release
+    assert cl.fetch_github_releases("o", "r") == []
+    assert net.count(api) == 2
+    # an answer that isn't a listing is no answer
+    cache.cache_clear()
+    net.routes[api + "1"] = R(404)
+    assert cl.fetch_github_releases("o", "r") == []
+    assert cache.cache_get("gh-releases:o/r") is None
+
+
 def test_a_changelog_link_that_redirects_forever_is_remembered(monkeypatch):
     info = {"info": {"project_urls": {"Changelog": "https://docs.example.org/latest/changelog/"}}}
     urls = cl.changelog_link_candidates(info)

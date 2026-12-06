@@ -365,17 +365,17 @@ def fetch_github_releases(owner: str, repo: str, token: str | None = None) -> li
                 if feed:
                     return feed
                 resp.raise_for_status()
-            if page > 1:
-                return releases  # a later page failed: these, but not cached as all of them
-            break
+            return releases  # a page failed: what came, but not cached as all of them
         batch = resp.json()
-        if not batch or not isinstance(batch, list):
-            break
+        if not isinstance(batch, list):
+            return releases  # not a listing: as a failed page
+        if not batch:
+            break  # past the last page; on the first, the project has none
         # only what is read of each, not its author, assets and links
         releases.extend({k: r.get(k) for k in ("tag_name", "name", "body")} for r in batch if isinstance(r, dict))
         page += 1
-    if releases:
-        cache_set(key, releases)
+    # none is an answer too: asked again only after a new release, not every run
+    cache_set(key, releases)
     return releases
 
 
