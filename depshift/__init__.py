@@ -1,3 +1,3 @@
 """depshift - Check if upgrading a Python dependency will break your code."""
 
-__version__ = "0.26.0"
+__version__ = "0.27.0"
