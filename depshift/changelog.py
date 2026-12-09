@@ -1,11 +1,14 @@
 """Fetch changelog and deprecation data for a package version."""
 
+import hashlib
+import json
 import os
 import re
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from functools import lru_cache
 
 import httpx
 
@@ -19,11 +22,11 @@ from depshift.release_notes import (  # the parsing layer
     _is_subject,
     _rx,
     clip,
-    parse_changelog_text,
     parse_releases_feed,
-    parse_sectioned_changelog,
     version_from_tag,
 )
+from depshift.release_notes import parse_changelog_text as _parse_text
+from depshift.release_notes import parse_sectioned_changelog as _parse_sections
 
 PYPI_API = "https://pypi.org/pypi/{package}/json"
 PYPI_VERSION_API = "https://pypi.org/pypi/{package}/{version}/json"
@@ -67,6 +70,63 @@ def _slim_version(data: dict) -> dict:
     info = data.get("info") or {}
     return {"info": {k: info[k] for k in _VERSION_INFO if k in info},
             "urls": [{k: f[k] for k in _FILE_KEYS if k in f} for f in data.get("urls") or []]}
+
+
+# Once release notes are cached, parsing them is most of a check's time. The
+# same text parses the same way, so a long text's changes are kept too, under
+# a key that changes with the text and with the parser. Never shared: another
+# reader's parser may differ.
+_PARSED_FROM = 1000  # characters: a shorter text parses faster than it is looked up
+
+
+@lru_cache(maxsize=1)
+def _parser_id() -> str:
+    """pyupcheck's version and the parser module's size and time: what a kept
+    parse is good for."""
+    from depshift import __version__, release_notes
+    st = os.stat(release_notes.__file__)
+    return f"{__version__}:{st.st_size}:{st.st_mtime_ns}"
+
+
+def _kept_parse(kind: str, text: str, args: tuple, parse) -> tuple[list[ChangeEntry], list[str]]:
+    """``parse()``'s changes, and the versions of the sections it found, for
+    ``text``: from the cache when this parser has parsed the text before."""
+    if len(text) < _PARSED_FROM:
+        return parse()
+    digest = hashlib.sha256(json.dumps([_parser_id(), kind, list(args)]).encode())
+    digest.update(text.encode("utf-8", "surrogatepass"))
+    key = f"parsed:{digest.hexdigest()}"
+    kept = cache_get(key, IMMUTABLE_TTL)
+    if isinstance(kept, dict):
+        try:
+            return ([ChangeEntry(**{**e, "packages": tuple(e["packages"])}) for e in kept["entries"]],
+                    list(kept["seen"]))
+        except (TypeError, KeyError):
+            pass  # not this parser's: parsed again
+    entries, seen = parse()
+    cache_set(key, {"entries": [asdict(e) for e in entries], "seen": list(seen)})
+    return entries, seen
+
+
+def parse_changelog_text(text: str, version: str, default_section: str | None = None) -> list[ChangeEntry]:
+    """release_notes.parse_changelog_text, a long text's changes kept."""
+    if not text:
+        return []
+    return _kept_parse("text", text, (version, default_section),
+                       lambda: (_parse_text(text, version, default_section), []))[0]
+
+
+def parse_sectioned_changelog(text: str, package: str, seen: set | None = None) -> list[ChangeEntry]:
+    """release_notes.parse_sectioned_changelog, a long text's changes, and the
+    versions of its sections (added to ``seen``), kept."""
+    if not text:
+        return _parse_sections(text, package, seen)
+    found: set = set()
+    entries, versions = _kept_parse("sections", text, (package,),
+                                    lambda: (_parse_sections(text, package, found), found))
+    if seen is not None:
+        seen.update(versions)
+    return entries
 
 
 def fetch_project_json(package: str) -> dict:

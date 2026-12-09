@@ -244,7 +244,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: Astronomox/pyupcheck-Astronomox@v0.26.0
+      - uses: Astronomox/pyupcheck-Astronomox@v0.27.0
         # with:
         #   fail-on: breaking   # make the check fail on breaking usages
         #   deep: "false"       # changelog only (faster)
@@ -481,6 +481,7 @@ What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)):
 
 | Version | Date | Highlights |
 |---|---|---|
+| 0.27.1 | 2026-12-09 | Repeat checks about 4× faster: what release notes say is kept, not parsed again on every run; a repeat `check-all --deep` of 69 dependencies takes 2.0 s instead of 8.1 s |
 | 0.27.0 | 2026-12-06 | A [shared index](#shared-index) of 100 popular packages' release notes, built daily: a cold `check-all --deep` of 69 dependencies makes 170 requests instead of 895, none of them to GitHub's API; a request that failed is never cached as an answer; a project without GitHub releases isn't asked about on every run |
 | 0.26.0 | 2026-12-06 | The cache is one compressed SQLite database: 2.2 MB in one file instead of 13.5 MB in 255 for 69 dependencies; a changelog link that always fails is remembered; reading release notes is its own module |
 | 0.25.0 | 2026-12-06 | Fewer, smaller requests: a cold `check-all --deep` of 69 dependencies makes 898 instead of 1,646 and downloads 11.2 MB instead of 18.1 MB; a refused listing is asked for once; packages your code doesn't import cost two small requests; cached notes are read again after a release; `pyupcheck help`; the table counts lines, like the details |

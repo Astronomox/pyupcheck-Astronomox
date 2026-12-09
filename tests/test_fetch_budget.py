@@ -278,6 +278,31 @@ def test_a_project_without_github_releases_is_not_asked_again_each_run(monkeypat
     assert cache.cache_get("gh-releases:o/r") is None
 
 
+def test_long_release_notes_are_parsed_once(monkeypatch):
+    text = "## Removed\n\n" + "".join(f"- `pkg.old{i}()` was removed: use `pkg.new{i}()`.\n" for i in range(40))
+    first = cl.parse_changelog_text(text, "2.0.0")
+    assert len(first) == 40
+    parsed = []
+    monkeypatch.setattr(cl, "_parse_text", lambda *a: parsed.append(a) or [])
+    assert cl.parse_changelog_text(text, "2.0.0") == first  # the same changes, from the cache
+    assert parsed == []
+    cl.parse_changelog_text(text, "2.1.0")  # another version, another parse
+    cl.parse_changelog_text("- `pkg.x()` was removed.", "2.0.0")  # short: parsed each time
+    assert len(parsed) == 2
+    monkeypatch.setattr(cl, "_parser_id", lambda: "a newer parser")
+    cl.parse_changelog_text(text, "2.0.0")
+    assert len(parsed) == 3  # another parser's are parsed again
+
+
+def test_a_kept_sectioned_changelog_still_names_its_versions(monkeypatch):
+    text = "".join(f"## {v}\n\n" + "- `pkg.f()` is deprecated.\n" * 20 for v in ("1.0.0", "1.1.0", "2.0.0"))
+    seen, again = set(), set()
+    first = cl.parse_sectioned_changelog(text, "pkg", seen)
+    monkeypatch.setattr(cl, "_parse_sections", lambda *a: pytest.fail("parsed again"))
+    assert cl.parse_sectioned_changelog(text, "pkg", again) == first
+    assert again == seen == {"1.0.0", "1.1.0", "2.0.0"} and first
+
+
 def test_a_changelog_link_that_redirects_forever_is_remembered(monkeypatch):
     info = {"info": {"project_urls": {"Changelog": "https://docs.example.org/latest/changelog/"}}}
     urls = cl.changelog_link_candidates(info)

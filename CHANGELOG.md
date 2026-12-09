@@ -2,6 +2,11 @@
 
 All notable changes to pyupcheck are documented here.
 
+## [0.27.1] - 2026-12-09
+
+### Changed
+- **Repeat checks are about 4× faster.** Once release notes are cached, parsing them took most of a check's time, and it was redone on every run: 74% of a repeat `check-all --deep` of 69 dependencies. Now what a long text says is kept in the cache too, under a key that changes with the text and with pyupcheck's parser, so an upgrade parses again. Here that repeat run takes 2.0 s instead of 8.1 s, with exactly the same results. The first run after installing or upgrading parses as before
+
 ## [0.27.0] - 2026-12-06
 
 ### Added
