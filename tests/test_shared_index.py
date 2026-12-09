@@ -249,7 +249,8 @@ def test_cache_key_kinds_and_the_index_agree():
         src = f.read()
     kinds = set(re.findall(r'\w*key = f"([a-z][a-z0-9-]*):', src))
     carried = set(si._REPO_KEYS) | set(si._PROJECT_KEYS)
-    assert kinds - carried == {"pypi-feed"}  # PyPI's latest releases: always asked
+    # PyPI's latest releases: always asked; parsed notes: the reader's parser's
+    assert kinds - carried == {"pypi-feed", "parsed"}
     assert carried <= kinds
 
 
