@@ -8,12 +8,11 @@ import pytest
 
 from depshift import project
 from depshift.apisurface import APIChange, build_surface, diff_surfaces
-from depshift.changelog import ChangeEntry
+from depshift.changelog import ChangeEntry, ChangeReport
 from depshift.config import Config
 from depshift.precise import match_precise
 from depshift.rewrite import plan_migration
 from depshift.scanner import scan_file
-from tests.test_project import PKG, fake_pypi, notes, proj  # noqa: F401 (fixtures)
 
 
 def surface(src: str, version: str = "2.0", **modules: str):
@@ -364,7 +363,33 @@ def test_uses_of_deprecated_apis_are_deprecated_findings(tmp_path):
     assert {r.usage.attr_chain for r in risks if r.usage.line == 2} == {"pkg.LEGACY"}
 
 
-def test_deep_check_verifies_notes_that_deprecate_what_the_code_deprecates(proj, fake_pypi, monkeypatch):  # noqa: F811
+# ── deep mode inside a check (as in tests/test_project.py) ────────────────────
+
+PKG = "fakepkg"  # not installed anywhere, so the project's files decide its version
+
+
+@pytest.fixture
+def proj(tmp_path):
+    (tmp_path / "requirements.txt").write_text(f"{PKG}==1.0.0\n")
+    (tmp_path / "app.py").write_text(f"import {PKG}\n{PKG}.old_api(1)\n{PKG}.kept()\n")
+    return tmp_path
+
+
+@pytest.fixture
+def fake_pypi(monkeypatch):
+    when = [{"upload_time": "2026-01-01T00:00:00", "yanked": False}]
+    info = {"info": {"version": "2.0.0"}, "releases": dict.fromkeys(("1.0.0", "1.1.0", "1.2.0", "2.0.0"), when)}
+    monkeypatch.setattr(project, "get_pypi_info", lambda package, fresh=False: info)
+    return info
+
+
+def notes(*entries):
+    report = ChangeReport(list(entries), ["changelog"], [], versions_read=["2.0.0"])
+    report.history = list(entries)
+    return lambda *a, **k: report
+
+
+def test_deep_check_verifies_notes_that_deprecate_what_the_code_deprecates(proj, fake_pypi, monkeypatch):
     noted = ChangeEntry("deprecated", f"{PKG}.old_api", "``old_api`` is deprecated.", "1.2.0", confidence="high")
     monkeypatch.setattr(project, "collect_changes", notes(noted))
     monkeypatch.setattr(project, "get_api_changes", lambda *a: [
@@ -381,7 +406,7 @@ def test_deep_check_verifies_notes_that_deprecate_what_the_code_deprecates(proj,
     assert by_line[3]["severity"] == "deprecated" and by_line[3]["precise"] and by_line[3]["replacement"] == "fresh"
 
 
-def test_what_the_notes_say_breaks_stays_breaking(proj, fake_pypi, monkeypatch):  # noqa: F811
+def test_what_the_notes_say_breaks_stays_breaking(proj, fake_pypi, monkeypatch):
     removed = ChangeEntry("removed", f"{PKG}.old_api", "Removed ``old_api``.", "2.0.0", confidence="high")
     monkeypatch.setattr(project, "collect_changes", notes(removed))
     monkeypatch.setattr(project, "get_api_changes",
