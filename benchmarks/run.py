@@ -106,7 +106,8 @@ def flagged_lines(case: dict, mode: str) -> Dict[str, Set[int]]:
         if changes is None:
             raise RuntimeError("deep: could not extract API surface")
         returns = get_return_types(case["package"], case["from"], case["to"])
-        out["deep"] = {r.usage.line for r in match_precise(usages, changes, names, returns)}
+        out["deep"] = {r.usage.line for r in match_precise(usages, changes, names, returns)
+                       if r.severity == "breaking"}
     return out
 
 

@@ -311,6 +311,8 @@ def plan_migration(usages: list[Usage], changes: list[APIChange], new_surface: A
 
     for risk in risks:
         u, ch = risk.usage, risk.change
+        if risk.severity == "deprecated":
+            continue  # it still works after the upgrade: nothing to migrate
         key = (u.file, u.line, u.col, u.attr_chain, ch.kind, ch.param, ch.api)
         if key in handled:
             continue

@@ -16,7 +16,7 @@ from depshift.scanner import Usage
 class PreciseRisk:
     usage: Usage
     change: APIChange
-    severity: str  # "breaking" always for surface diffs (they're facts)
+    severity: str  # "breaking", or "deprecated" for what the package's code deprecates
     reason: str
 
 
@@ -76,6 +76,8 @@ def match_precise(usages: list[Usage], changes: list[APIChange],
     kwonly_params: dict[str, list[APIChange]] = {}
     removed_attrs: dict[str, list[APIChange]] = {}
     removed_exports: dict[str, APIChange] = {}  # exact dotted path (re-exports only break that path)
+    deprecated_apis: dict[str, list[APIChange]] = {}
+    deprecated_params: dict[str, list[tuple[str, APIChange]]] = {}
 
     for ch in changes:
         short = _short_name(ch.api)
@@ -94,6 +96,10 @@ def match_precise(usages: list[Usage], changes: list[APIChange],
             removed_exports.setdefault(ch.api, ch)
         elif ch.kind == "removed_attribute":
             removed_attrs.setdefault(short, []).append(ch)
+        elif ch.kind == "deprecated":
+            deprecated_apis.setdefault(short, []).append(ch)
+        elif ch.kind == "deprecated_param" and ch.param:
+            deprecated_params.setdefault(short, []).append((ch.param, ch))
 
     def pick(candidates, usage, loose=True):
         """Prefer an exact path match, else any same-package match.
@@ -172,12 +178,12 @@ def match_precise(usages: list[Usage], changes: list[APIChange],
 
     seen = set()
 
-    def add(usage, ch, reason):
+    def add(usage, ch, reason, severity="breaking"):
         key = (usage.file, usage.line, usage.attr_chain, ch.kind, ch.param)
         if key in seen:
             return
         seen.add(key)
-        risks.append(PreciseRisk(usage=usage, change=ch, severity="breaking", reason=reason))
+        risks.append(PreciseRisk(usage=usage, change=ch, severity=severity, reason=reason))
 
     for usage in usages:
         if made_by_gone(usage):
@@ -211,8 +217,24 @@ def match_precise(usages: list[Usage], changes: list[APIChange],
             add(usage, ch, ch.detail)
             continue
 
+        # deprecated by the package's own code: it still works, and warns
+        # when used (when imported, for a name a module __getattr__ serves).
+        # A call can break in other ways too, so the checks go on
+        warns = [c for c in deprecated_apis.get(callable_name, [])
+                 if (c.on_import or usage.usage_type != "import")
+                 and (usage.usage_type == "function_call" or not c.api.endswith(".__init__"))]
+        ch = pick(warns, usage)
+        if ch:
+            add(usage, ch, ch.detail, "deprecated")
+
         if usage.usage_type != "function_call":
             continue
+
+        # a parameter the package deprecates, passed by keyword
+        for param, ch in deprecated_params.get(callable_name, []):
+            if usage.kwargs and param in usage.kwargs and (ch.api == usage.attr_chain or
+                                          (same_package(usage, ch) and same_class(usage, ch))):
+                add(usage, ch, f"You pass '{param}=': {ch.detail}", "deprecated")
 
         # removed parameter that the user actually passes as a kwarg
         if usage.kwargs and callable_name in removed_params:

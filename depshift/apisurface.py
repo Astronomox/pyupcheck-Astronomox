@@ -8,12 +8,14 @@ what was removed, what changed signature, what parameters disappeared.
 
 import ast
 import io
+import re
 import tarfile
 import warnings
 import zipfile
 from dataclasses import dataclass, field
 from typing import TypeGuard
 
+from depshift import deprecations
 from depshift.cache import IMMUTABLE_TTL, cache_get, cache_set
 from depshift.changelog import fetch_project_json, get_pypi_version_info
 from depshift.http import http_get
@@ -50,6 +52,11 @@ class APISurface:
     # attributes a class's methods set on instances (``self.root_path = ...``):
     # only ever evidence that an attribute still exists, never a removal
     instance_attributes: set[str] = field(default_factory=set)
+    # what the package's own code says is deprecated (depshift.deprecations):
+    # dotted function, method or class -> the package's message ("" if none)
+    deprecated: dict[str, str] = field(default_factory=dict)
+    # dotted function -> {parameter: message}: passing it is deprecated
+    deprecated_params: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -71,6 +78,9 @@ class APIChange:
     # ``<module>.<name>`` (where it is defined, or a module re-exporting it),
     # never through a class or an object. Empty: unknown
     old_modules: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False)
+    # a deprecated name a module ``__getattr__`` serves: importing it warns
+    # (a deprecated function or class warns when it is used, not imported)
+    on_import: bool = field(default=False, repr=False, compare=False)
 
 
 MAX_DOWNLOAD_BYTES = 300 * 1024 * 1024  # skip absurdly large distributions
@@ -341,11 +351,24 @@ class _SurfaceVisitor(ast.NodeVisitor):
         # names imported under another name: Flask 3's
         # `from .sansio.blueprints import Blueprint as SansioBlueprint`
         self._aliases: dict[str, str] = {}
+        # deprecations the code declares: (dotted, parameter or None, the
+        # warning category still to check or None, message)
+        self.deprecations: list[tuple[str, str | None, str | None, str]] = []
+        self._getattr_deprecated: dict[str, tuple[str | None, str]] = {}
+        self._deferred_deprecated: dict[str, tuple[list[ast.stmt], str]] = {}
 
     def finalize(self):
         """Resolve names a module ``__getattr__`` serves from module-level literals."""
         for ref in self._deferred:
             self.exports.update(n for n in self._literals.get(ref, ()) if self._public(n))
+        for ref, branch in self._deferred_deprecated.items():
+            for n in self._literals.get(ref, ()):
+                warned = deprecations.of_branch(branch, n)
+                if warned is not None:
+                    self._getattr_deprecated.setdefault(n, warned)
+        for name, (category, message) in self._getattr_deprecated.items():
+            if name in self.exports:  # served, not a tombstone that raises
+                self.deprecations.append((name, None, category, message))
 
     def _getattr_names(self, node):
         """Names a PEP 562 module ``__getattr__(name)`` answers for.
@@ -356,6 +379,9 @@ class _SurfaceVisitor(ast.NodeVisitor):
         """
         if not node.args.args:
             return
+        names, refs = deprecations.of_getattr(node)
+        self._getattr_deprecated.update(names)
+        self._deferred_deprecated.update(refs)
         param = node.args.args[0].arg
         local: dict[str, set[str]] = {}
         for sub in ast.walk(node):
@@ -372,7 +398,13 @@ class _SurfaceVisitor(ast.NodeVisitor):
                 body = [n for stmt in sub.body for n in ast.walk(stmt)]
                 raises = any(isinstance(n, ast.Raise) for n in body)
                 returns = any(isinstance(n, (ast.Return, ast.Yield)) for n in body)
-                if raises and not returns:
+                # numpy's `if attr in __future_scalars__: warnings.warn(...)`
+                # only warns, and the function then ends by raising: np.object
+                # is gone, not served. A branch that assigns could hand the
+                # name on to a later return, so only warn-only branches count
+                warns_only = isinstance(node.body[-1], ast.Raise) and all(
+                    isinstance(s, (ast.Expr, ast.Pass, ast.Import, ast.ImportFrom)) for s in sub.body)
+                if not returns and (raises or warns_only):
                     tombstones.update(id(n) for n in ast.walk(sub.test) if isinstance(n, ast.Compare))
         for sub in ast.walk(node):
             if not isinstance(sub, ast.Compare) or not isinstance(sub.left, ast.Name) \
@@ -405,6 +437,9 @@ class _SurfaceVisitor(ast.NodeVisitor):
         # a base imported under an alias is looked up by its real name, or
         # everything it defines would look removed from the subclass
         self.bases[dotted] = [self._aliases.get(name, name) for name in map(_base_name, node.bases) if name]
+        message = deprecations.of_class(node)
+        if message is not None:
+            self.deprecations.append((dotted, None, None, message))
         self._class_stack.append(node.name)
         for item in node.body:
             if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -515,6 +550,8 @@ class _SurfaceVisitor(ast.NodeVisitor):
         if any(_base_name(d) == "overload" for d in node.decorator_list):
             sig.required = []  # overload variants don't define what's required
         self.functions[dotted] = sig
+        for param, category, message in deprecations.of_function(node, params):
+            self.deprecations.append((dotted, param, category, message))
         self.names.add(node.name)
         # bodies are not visited: nested defs are implementation details
 
@@ -573,6 +610,7 @@ def build_surface(version: str, sources: dict[str, list[str]],
     extensions = extensions or set()
     stars: dict[str, list[tuple[int, str]]] = {}
     all_of: dict[str, set[str]] = {}
+    declared: list[tuple[str, str, str | None, str | None, str]] = []
     surface = APISurface(version=version)
     surface.modules.update(extensions)
     for module_path, srcs in sources.items():
@@ -592,6 +630,7 @@ def build_surface(version: str, sources: dict[str, list[str]],
                 # Python 2-only sources, or a module nested too deeply to parse
                 # (MemoryError is the parser's "too complex"): skip that module
                 continue
+            declared.extend((module_path, *d) for d in visitor.deprecations)
             if visitor.star_imports:
                 stars.setdefault(module_path, []).extend(visitor.star_imports)
             if visitor.all_names is not None:
@@ -625,7 +664,30 @@ def build_surface(version: str, sources: dict[str, list[str]],
             surface.names.update(visitor.names)
 
     _resolve_star_imports(surface, stars, all_of)
+    _add_deprecations(surface, declared)
     return surface
+
+
+def _add_deprecations(surface: APISurface, declared) -> None:
+    """Keep what the code declares deprecated, a warning only if its
+    category is a deprecation category: Python's, one of the package's own
+    classes derived from one (Django's RemovedInDjango60Warning, Pydantic's
+    PydanticDeprecatedSince20), or one named as such from another package."""
+    categories = set(deprecations.DEPRECATION_CATEGORIES)
+    for _ in range(10):
+        more = {cls.rsplit(".", 1)[-1] for cls, bases in surface.bases.items()
+                if categories.intersection(bases)} - categories
+        if not more:
+            break
+        categories |= more
+    for module, dotted, param, category, message in declared:
+        if category is not None and category not in categories and not deprecations.is_category_name(category):
+            continue
+        full = f"{module}.{dotted}"
+        if param is None:
+            surface.deprecated.setdefault(full, message)
+        else:
+            surface.deprecated_params.setdefault(full, {}).setdefault(param, message)
 
 
 def _resolve_star_imports(surface: APISurface, stars: dict[str, list[tuple[int, str]]],
@@ -678,7 +740,7 @@ def _resolve_star_imports(surface: APISurface, stars: dict[str, list[tuple[int, 
 
 def extract_surface(package: str, version: str, _follow: bool = True) -> APISurface | None:
     """Download a version and extract its public API surface (cached)."""
-    key = f"surface11:{package}:{version}"
+    key = f"surface12:{package}:{version}"
     cached = cache_get(key, IMMUTABLE_TTL)
     if cached is not None:
         surf = APISurface(version=version)
@@ -692,6 +754,8 @@ def extract_surface(package: str, version: str, _follow: bool = True) -> APISurf
         surf.bases = cached.get("bases", {})
         surf.attributes = set(cached.get("attributes", []))
         surf.instance_attributes = set(cached.get("instance_attributes", []))
+        surf.deprecated = dict(cached.get("deprecated", {}))
+        surf.deprecated_params = {k: dict(v) for k, v in cached.get("deprecated_params", {}).items()}
         return surf
 
     dist = _find_sdist_or_wheel_url(package, version)
@@ -728,6 +792,8 @@ def extract_surface(package: str, version: str, _follow: bool = True) -> APISurf
         "bases": surface.bases,
         "attributes": sorted(surface.attributes),
         "instance_attributes": sorted(surface.instance_attributes),
+        "deprecated": surface.deprecated,
+        "deprecated_params": surface.deprecated_params,
     })
     return surface
 
@@ -772,6 +838,9 @@ def _surface_of_pinned_deps(package: str, version: str) -> APISurface | None:
         merged.bases.update(surf.bases)
         merged.attributes |= surf.attributes
         merged.instance_attributes |= surf.instance_attributes
+        merged.deprecated.update(surf.deprecated)
+        for fn, params in surf.deprecated_params.items():
+            merged.deprecated_params.setdefault(fn, {}).update(params)
     return merged
 
 
@@ -1046,6 +1115,9 @@ def diff_surfaces(old: APISurface, new: APISurface) -> list[APIChange]:
 
         # parameter removals (ignore if new sig accepts **kwargs)
         removed_params = old_params - new_params
+        # one a decorator renamed (matplotlib's rename_parameter) is still
+        # accepted, with a warning: deprecated, not removed
+        removed_params -= set(new.deprecated_params.get(fname, ()))
         if removed_params and not new_sig.has_kwargs:
             for p in sorted(removed_params):
                 changes.append(APIChange(
@@ -1093,11 +1165,13 @@ def diff_surfaces(old: APISurface, new: APISurface) -> list[APIChange]:
                     detail=f"'{p}' of '{fname}()' is positional-only since {new.version}",
                 ))
 
+    changes += _newly_deprecated(old, new)
+
     old_modules = frozenset(old.modules)
     for c in changes:
         # constructor changes are reached as pkg.Cls(...), so they aren't "members"
-        if c.param is not None and not c.api.endswith(".__init__"):
-            c.member_of = _member_of(old, c.api)
+        if c.param is not None and not c.api.endswith(".__init__") and c.kind != "deprecated_param":
+            c.member_of = _member_of(old, c.api)  # (a deprecation's is its definition's, set above)
         if c.member_of is None and c.api.removesuffix(".__init__").rpartition(".")[0] in old_modules:
             c.old_modules = old_modules
         elif c.member_of is not None and c.kind != "removed_attribute":
@@ -1134,6 +1208,82 @@ def diff_surfaces(old: APISurface, new: APISurface) -> list[APIChange]:
             ))
 
     return changes
+
+
+_QUOTED = r"[`'\"]+@?([A-Za-z_][\w.]*?)(?:\(\))?[`'\"]+"
+_USE_INSTEAD = re.compile(
+    # "use `model_dump`", "in favor of 'pattern'", "renamed to `x`": a quoted name
+    rf"\b(?:use|using|in\s+favou?r\s+of|replaced\s+(?:by|with)|superseded\s+by|renamed\s+to)\s+(?:the\s+)?{_QUOTED}"
+    # "use model_dump instead": a bare name, then "instead"
+    r"|\buse\s+@?([A-Za-z_][\w.]*?)(?:\(\))?\s+instead\b", re.IGNORECASE)
+
+
+def _replacement_in(message: str, old: str) -> str | None:
+    """The name a deprecation message says to use instead, if it names one
+    (not the deprecated name itself: "You should not use the 'timeout'
+    argument")."""
+    for m in _USE_INSTEAD.finditer(message):
+        name = (m.group(1) or m.group(2)).rstrip(".")
+        if name and name != old and name.rsplit(".", 1)[-1] != old.rsplit(".", 1)[-1]:
+            return name
+    return None
+
+
+def _newly_deprecated(old: APISurface, new: APISurface) -> list[APIChange]:
+    """APIs and parameters the new version's code deprecates that the old
+    version's didn't, among those the old version has (code written for it
+    can use them)."""
+    changes = []
+    for api, message in sorted(new.deprecated.items()):
+        if api in old.deprecated or not (api in old.functions or api in old.classes or _reachable(old, api)):
+            continue
+        public = _public_path(new, api)
+        if public is None:
+            continue
+        shown = public.removesuffix(".__init__")
+        changes.append(APIChange(
+            kind="deprecated", api=public,
+            detail=f"'{shown}' is deprecated in {new.version}" + (f": {message}" if message else ""),
+            replacement=_replacement_in(message, shown),
+            member_of=None if api.endswith(".__init__") else _member_of(new, api),
+            on_import=api not in new.functions and api not in new.classes,
+        ))
+    for api, params in sorted(new.deprecated_params.items()):
+        old_sig = old.functions.get(api)
+        public = _public_path(new, api)
+        if old_sig is None or public is None:
+            continue
+        for param, message in sorted(params.items()):
+            if param in old.deprecated_params.get(api, {}) or not (param in old_sig.params or old_sig.has_kwargs):
+                continue
+            changes.append(APIChange(
+                kind="deprecated_param", api=public, param=param,
+                detail=f"Passing '{param}' to '{public.removesuffix('.__init__')}()' is deprecated in {new.version}"
+                       + (f": {message}" if message else ""),
+                replacement=_replacement_in(message, param),
+                member_of=None if api.endswith(".__init__") else _member_of(new, api),
+            ))
+    return changes
+
+
+def _public_path(surface: APISurface, api: str) -> str | None:
+    """The path code reaches ``api`` by: itself when public, else through a
+    public module that re-exports its top-level name (pytest.yield_fixture
+    for _pytest.fixtures.yield_fixture, httpx.URL.raw for
+    httpx._urls.URL.raw). None for internals."""
+    if _is_public_api(api.removesuffix(".__init__")):
+        return api
+    parts = api.split(".")
+    cut = next((i for i in range(len(parts) - 1, 0, -1) if ".".join(parts[:i]) in surface.modules), None)
+    if cut is None:
+        return None
+    rest = parts[cut:]
+    if any(seg.startswith("_") and not (seg.startswith("__") and seg.endswith("__")) for seg in rest):
+        return None
+    homes = [m for m, names in surface.exports.items() if rest[0] in names and _is_public_api(m)]
+    if not homes:
+        return None
+    return ".".join([min(homes, key=lambda m: (m.count("."), m)), *rest])
 
 
 def get_return_types(package: str, *versions: str) -> dict[str, str]:
