@@ -133,7 +133,7 @@ section{padding:96px 0;position:relative}
 .m-lens{width:64px;left:-30px;bottom:-26px;animation:bob 4.6s ease-in-out infinite .6s}
 @keyframes bob{0%,100%{transform:translateY(0) rotate(-3deg)}50%{transform:translateY(-10px) rotate(3deg)}}
 @media (max-width:960px){
-  .hero .wrap{grid-template-columns:1fr;gap:48px}
+  .hero .wrap{grid-template-columns:minmax(0,1fr);gap:48px}
   .term pre{min-height:0}
   .m-shield{right:-8px}.m-lens{left:-8px}
 }
