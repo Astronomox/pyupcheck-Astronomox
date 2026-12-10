@@ -2,7 +2,7 @@
 
 All notable changes to pyupcheck are documented here.
 
-## [Unreleased]
+## [0.28.0] - 2026-12-10
 
 ### Added
 - **`--deep` reads what a package's own code says is deprecated.** It looks in the new version's code for what warns when it's used: `warnings.warn` with `DeprecationWarning`, `PendingDeprecationWarning`, `FutureWarning` or the package's own deprecation warning (Django's `RemovedInDjango60Warning`, SQLAlchemy's), the helpers packages warn through, `@deprecated` (PEP 702's `warnings.deprecated` too), names a module's `__getattr__` warns about, and parameters that warn when they're passed, written out or through decorators such as matplotlib's `rename_parameter` and pandas' `deprecate_kwarg`. Where your code uses an API that warns in the new version and didn't in yours, the line is reported as deprecated, not breaking, with the warning's text and the replacement it names, and marked verified. A parameter that was renamed and still works is deprecated, not removed. `migrate` leaves these lines alone: they still work after the upgrade. Pydantic 1.10.21 to 2.14.4 newly deprecates 18 APIs this way (`BaseModel.dict` for `model_dump`, `.json`, `.copy`, `.parse_obj`, …), FastAPI 0.95.2 to 0.166.0 eight (`on_event`, `ORJSONResponse`, `example=` for `examples=`, `regex=` for `pattern=`, …) and SQLAlchemy 1.4.54 to 2.1.10 thirteen. None of the three real projects checked here (the 69-dependency project from 0.25.0, the Python Data Science Handbook's notebooks and a Flask app) uses an API its upgrade newly deprecates, so their results don't change
