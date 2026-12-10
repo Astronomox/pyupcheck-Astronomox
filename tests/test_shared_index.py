@@ -7,12 +7,13 @@ import hashlib
 import json
 import os
 import re
+import sys
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from depshift import cache
+from depshift import apisurface, cache
 from depshift import changelog as cl
 from depshift import http as _http
 from depshift import shared_index as si
@@ -269,10 +270,30 @@ def test_the_index_reads_upgrades_from_recent_series_to_the_latest():
     assert si.ranges({"releases": {"1.0.0": [], "bad version": [{}], "2.0.0": [{"yanked": False}]}}) == []
 
 
+def fake_surface(name, version):
+    s = apisurface.APISurface(version=version)
+    s.modules = {name}
+    s.functions = {f"{name}.f": apisurface.FuncSig(name="f", params=["a"], required=["a"])}
+    s.deprecated = {f"{name}.old": f"deprecated in {version}"}
+    return s
+
+
 @pytest.fixture
-def builder(monkeypatch, tmp_path):
-    """build() with PyPI and the checks faked: each check writes the entries
-    a real one would."""
+def extracted(monkeypatch):
+    """Surfaces extracted, faked: each (package, version) asked for."""
+    asked: list[tuple[str, str]] = []
+
+    def extract(name, version, _follow=True):
+        asked.append((name, version))
+        return fake_surface(name, version)
+    monkeypatch.setattr(apisurface, "extract_surface", extract)
+    return asked
+
+
+@pytest.fixture
+def builder(monkeypatch, tmp_path, extracted):
+    """build() with PyPI, the checks and surface extraction faked: each
+    check writes the entries a real one would."""
     monkeypatch.setattr(cache, "_ttl_scale", 1.0)
     infos = {"x": info_with("1.0.0", "2.0.0") | {"info": {"project_urls": {"Source": "https://github.com/o/r"}}}}
     checks: list[tuple] = []
@@ -305,7 +326,8 @@ def test_build_writes_one_verified_file_per_package(builder, index):
     doc = json.loads(gzip.decompress(data))
     assert [k for k, _w, _v in doc["entries"]] == ["gh-changelog4:o/r"]
     assert json.loads(gzip.decompress((out / si.MANIFEST).read_bytes()))["credit"] == "Oriola Abdullahi Adeola"
-    assert (out / "keep.txt").read_text().split() == sorted([si.MANIFEST, file])
+    surfaces = manifest["surfaces"]["packages"]["x"][0]
+    assert (out / "keep.txt").read_text().split() == sorted([si.MANIFEST, file, surfaces])
     # the same entries make the same file: nothing to upload again
     again = si.build(["x"], str(out / "again"), previous=None, log=lambda m: None)
     assert again["packages"]["x"][0] == file
@@ -352,6 +374,12 @@ def test_build_stops_reading_at_its_deadline(builder, index):
     assert checks == [] and manifest["packages"] == {}
 
 
+def test_build_stops_extracting_at_its_deadline(builder, index, extracted):
+    out, _ = builder
+    manifest = si.build(["x"], str(out), previous=None, surface_minutes=0, log=lambda m: None)
+    assert extracted == [] and manifest["surfaces"]["packages"] == {}
+
+
 def test_build_command(builder, index, tmp_path):
     out, _ = builder
     names = tmp_path / "packages.txt"
@@ -365,3 +393,131 @@ def test_the_summary_says_what_came_from_the_index(monkeypatch, capsys):
     monkeypatch.setattr(si, "_added", [2, 40])
     output.print_summary([{"package": "x", "breaking_count": 0, "deprecated_count": 0}])
     assert "release notes of 2 packages downloaded from the shared index" in capsys.readouterr().out
+
+
+# ── API surfaces ──────────────────────────────────────────────────────────────
+
+def surface_text(name, version):
+    return json.dumps(apisurface.surface_doc(fake_surface(name, version)), separators=(",", ":"), sort_keys=True)
+
+
+def publish_surfaces(served, package, versions, base=BASE, fmt=apisurface.SURFACE_FORMAT, digest=None):
+    texts = {v: surface_text(package, v) for v in versions}
+    data = si._pack_xz({"schema": 1, "package": package, "format": fmt, "surfaces": texts})
+    real = hashlib.sha256(data).hexdigest()
+    file = f"{package}.{real[:16]}.surfaces.json.xz"
+    served[base + file] = Resp(200, data)
+    have = served.get(base + si.MANIFEST)
+    manifest = json.loads(gzip.decompress(have.content)) if have else {"schema": 1, "packages": {}}
+    manifest["surfaces"] = {"format": fmt, "packages": {package: [file, len(data), digest or real, 1]}}
+    served[base + si.MANIFEST] = Resp(200, packed(manifest))
+    return file
+
+
+def read_surfaces(path) -> dict:
+    import lzma
+    return json.loads(lzma.decompress(path.read_bytes()))
+
+
+def test_the_index_carries_surfaces_of_both_ends_of_the_upgrades_it_reads():
+    info = info_with("1.0.0", "1.0.1", "1.1.0", "1.1.2", "2.0.0", "2.0.1", "2.0.2rc1")
+    assert si.surface_versions(info) == ["2.0.1", "2.0.0", "1.1.2", "1.0.1"]
+    assert si.surface_versions(info_with("1.0.0")) == []
+
+
+def test_build_publishes_the_api_surfaces_of_the_versions_it_reads(builder, index, extracted):
+    out, _ = builder
+    manifest = si.build(["x"], str(out), previous=None, log=lambda m: None)
+    assert manifest["surfaces"]["format"] == apisurface.SURFACE_FORMAT
+    file, size, digest, _built = manifest["surfaces"]["packages"]["x"]
+    data = (out / "files" / file).read_bytes()
+    assert len(data) == size and hashlib.sha256(data).hexdigest() == digest
+    doc = read_surfaces(out / "files" / file)
+    assert doc["package"] == "x" and list(doc["surfaces"]) == ["1.0.0", "2.0.0"]
+    assert doc["surfaces"]["2.0.0"] == surface_text("x", "2.0.0")
+    assert sorted(extracted) == [("x", "1.0.0"), ("x", "2.0.0")]
+    # the same surfaces make the same file: nothing to upload again
+    again = si.build(["x"], str(out / "again"), previous=None, log=lambda m: None)
+    assert again["surfaces"]["packages"]["x"][0] == file
+
+
+def test_build_carries_surfaces_over_and_extracts_only_new_versions(builder, index, extracted):
+    out, _ = builder
+    served, _ = index
+    publish(served, "x", [])
+    old = publish_surfaces(served, "x", ["0.9.0", "1.0.0"])
+    manifest = si.build(["x"], str(out), log=lambda m: None)
+    assert extracted == [("x", "2.0.0")]  # 1.0.0's code hasn't changed since the last build
+    file = manifest["surfaces"]["packages"]["x"][0]
+    assert list(read_surfaces(out / "files" / file)["surfaces"]) == ["1.0.0", "2.0.0"]  # 0.9.0 isn't read now
+    assert old in (out / "keep.txt").read_text().split()  # the last build's, for older manifests
+
+
+def test_build_extracts_again_in_a_new_format(builder, index, extracted):
+    out, _ = builder
+    served, _ = index
+    publish(served, "x", [])
+    stale = publish_surfaces(served, "x", ["1.0.0"], fmt="surface11")
+    si.build(["x"], str(out), log=lambda m: None)
+    assert sorted(extracted) == [("x", "1.0.0"), ("x", "2.0.0")]
+    assert stale in (out / "keep.txt").read_text().split()  # still asked for by checks that read it
+
+
+def test_build_keeps_the_newest_surfaces_a_check_can_read_back(builder, index, monkeypatch):
+    out, _ = builder
+    monkeypatch.setattr(si, "_SURFACES_BUDGET", len(json.dumps(surface_text("x", "2.0.0"))) + 10)
+    manifest = si.build(["x"], str(out), previous=None, log=lambda m: None)
+    file = manifest["surfaces"]["packages"]["x"][0]
+    assert list(read_surfaces(out / "files" / file)["surfaces"]) == ["2.0.0"]
+
+
+@pytest.fixture
+def no_downloads(monkeypatch):
+    """A check that would download a package fails the test."""
+    def find(package, version):
+        raise AssertionError(f"downloaded {package} {version}")
+    monkeypatch.setattr(apisurface, "_find_sdist_or_wheel_url", find)
+
+
+def test_a_check_takes_surfaces_from_the_index_instead_of_downloading(index, no_downloads):
+    served, calls = index
+    file = publish_surfaces(served, "x", ["1.0.0", "2.0.0"])
+    old, new = apisurface.extract_surface("x", "1.0.0"), apisurface.extract_surface("x", "2.0.0")
+    assert old.deprecated == {"x.old": "deprecated in 1.0.0"} and new.functions["x.f"].required == ["a"]
+    assert calls.count(BASE + file) == 1 and si.surfaces_added() == 2  # one download for both
+    assert cache.cache_get(f"{apisurface.SURFACE_FORMAT}:x:2.0.0")  # kept, as if extracted here
+
+
+@pytest.mark.parametrize("change", ["digest", "format", "shape", "off", "no lzma"])
+def test_a_surface_the_index_cannot_vouch_for_is_extracted_instead(index, monkeypatch, change):
+    served, calls = index
+    file = publish_surfaces(served, "x", ["2.0.0"], digest="0" * 64 if change == "digest" else None,
+                            fmt="surface11" if change == "format" else apisurface.SURFACE_FORMAT)
+    if change == "shape":
+        monkeypatch.setattr(si, "_surfaces_in", lambda data, fmt: {"2.0.0": '{"modules": "x"}'})
+    if change == "off":
+        monkeypatch.setenv("PYUPCHECK_INDEX", "off")
+    if change == "no lzma":
+        monkeypatch.setitem(sys.modules, "lzma", None)  # import lzma raises ImportError
+    asked = []
+    monkeypatch.setattr(apisurface, "_find_sdist_or_wheel_url", lambda p, v: asked.append((p, v)))
+    assert apisurface.extract_surface("x", "2.0.0") is None and asked == [("x", "2.0.0")]
+    if change == "no lzma":
+        assert BASE + file not in calls  # not downloaded for nothing
+
+
+def test_a_surface_doc_must_have_exactly_the_shape_surface_doc_makes():
+    doc = apisurface.surface_doc(fake_surface("x", "1.0"))
+    assert apisurface.valid_surface_doc(doc)
+    for broken in ({**doc, "modules": "x"}, {**doc, "functions": {"x.f": {**doc["functions"]["x.f"], "params": [1]}}},
+                   {**doc, "functions": {"x.f": {**doc["functions"]["x.f"], "extra": 1}}},
+                   {**doc, "deprecated_params": {"x.f": {"a": None}}}, {k: v for k, v in doc.items() if k != "bases"}):
+        assert not apisurface.valid_surface_doc(broken)
+
+
+def test_the_summary_says_how_many_surfaces_came_from_the_index(monkeypatch, capsys):
+    from depshift import output
+    monkeypatch.setattr(si, "_added", [2, 40])
+    monkeypatch.setattr(si, "_surfaces_taken", [3])
+    output.print_summary([{"package": "x", "breaking_count": 0, "deprecated_count": 0}])
+    assert "release notes of 2 packages and 3 API surfaces downloaded from the shared index" in capsys.readouterr().out

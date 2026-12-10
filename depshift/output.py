@@ -441,11 +441,13 @@ def print_summary(results: list[dict], elapsed: float | None = None) -> None:
     dot = sym(" · ", " | ")
     took = f" in {elapsed:.1f}s" if elapsed is not None else ""
     console.print(dot.join(parts) + f" [dim]across {len(results)} package{'s' if len(results) != 1 else ''}{took}[/]")
-    from depshift.shared_index import added
-    indexed = added()[0]
-    if indexed:
-        console.print(f"[dim]release notes of {indexed} package{'s' if indexed != 1 else ''} "
-                      "downloaded from the shared index (PYUPCHECK_INDEX=off to fetch them yourself)[/]")
+    from depshift.shared_index import added, surfaces_added
+    indexed, surfaces = added()[0], surfaces_added()
+    if indexed or surfaces:
+        what = [f"release notes of {indexed} package{'s' if indexed != 1 else ''}"] if indexed else []
+        what += [f"{surfaces} API surface{'s' if surfaces != 1 else ''}"] if surfaces else []
+        console.print(f"[dim]{' and '.join(what)} downloaded from the shared index "
+                      "(PYUPCHECK_INDEX=off to fetch them yourself)[/]")
 
     # "could not read: GitHub releases (HTTP 403)" under every package is
     # noise: say it once, with what to do about it
