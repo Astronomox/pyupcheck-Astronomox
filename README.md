@@ -358,7 +358,7 @@ The index's selection and arrangement are licensed [CC BY 4.0](https://creativec
 - Argument-level analysis: knows which keyword arguments you pass
 - Follows objects: `s = requests.Session(); s.get(...)`, `with ... as s`, type-annotated parameters (`Final[X]` and `Optional[X]` too), the project's own factories in any module (`def make_db(): return SQLAlchemy()`), module aliases (`import app.extensions as ext`; `ext.db.Column`), objects that hand out another package's names (Flask-SQLAlchemy's `db.Column` is SQLAlchemy's `Column`), attributes on `self`, and chained calls. Using an object isn't using what made it: after `gmm = GMM()`, that line is reported and `gmm.predict(X)` isn't
 - Respects your version constraints and never reports an unchecked package as safe
-- Real API surface diffing in `--deep` mode
+- Real API surface diffing in `--deep` mode, including what the package's own code says is deprecated: `warnings.warn` with a deprecation warning, `@deprecated` (PEP 702's too), names a module's `__getattr__` warns about, and parameters that warn when passed
 - Jupyter notebooks (`.ipynb`): code cells are scanned as one module, the way they run, so `import numpy as np` in the first cell is followed into every later one. `%magics`, `!shell` lines and `%%bash`-style cells are skipped. Findings point at the notebook file's line and name the cell, and `migrate --write` rewrites cells in place, leaving outputs and metadata untouched
 - Type stub (`.pyi`) scanning
 - conda and pixi projects: `environment.yml`, `conda-lock.yml`, `pixi.toml` (and `[tool.pixi]` in `pyproject.toml`) and `pixi.lock`. Only conda packages that are Python packages are checked (not `openssl` or `rust`), under their PyPI names (`pytorch` is `torch`, and pixi's lock says exactly which name each package has on PyPI). Manifests using TOML 1.1 syntax that Python's `tomllib` can't read are still read
@@ -436,9 +436,11 @@ Without `--deep`, accuracy depends on how well maintainers document breaking cha
 
 With `--deep`, accuracy is much higher because it diffs the actual source code. It will catch any removed public function or deleted parameter regardless of whether the changelog mentioned it.
 
+It also reads the new version's code for deprecations: what warns with `DeprecationWarning`, `PendingDeprecationWarning`, `FutureWarning` or the package's own deprecation warning, what is marked `@deprecated`, and parameters that warn when you pass them. Where your code uses an API that warns in the new version and didn't in yours, that line is reported as deprecated, not breaking, with the warning's text and the replacement it names. `migrate` leaves these lines alone: they still work after the upgrade.
+
 **Q: Why do I see "verified" next to some findings?**
 
-`verified` means the finding came from a real API surface diff (via `--deep`), not changelog parsing. These are confirmed removals, not guesses.
+`verified` means the finding came from a real API surface diff (via `--deep`), not changelog parsing: a removal, or a deprecation the new version's code warns about, confirmed against that code rather than guessed.
 
 **Q: How does pyupcheck handle packages that ship C extensions?**
 

@@ -268,3 +268,55 @@ def test_changelog_file_read_when_releases_miss_the_range(monkeypatch):
     monkeypatch.setattr(cl, "get_pypi_version_info", lambda *a: {"info": {"description": ""}})
     r = cl.collect_changes("pkg", "1.0.0", "2.0.0")
     assert r.versions_read == ["2.0.0"] and [e.api for e in r.entries] == ["b"]
+
+
+FLASK_300 = ("This is a feature release, which includes new features, removes previously deprecated code, and "
+             "adds new deprecations. The 3.0.x branch is now the supported fix branch, the 2.3.x branch will "
+             "become a tag marking the end of support for that branch. We encourage everyone to upgrade, and to "
+             "use a tool such as [pip-tools](https://pypi.org/project/pip-tools/) to pin all dependencies and "
+             "control upgrades. Test with warnings treated as errors to be able to adapt to deprecation warnings "
+             "early.\r\n\r\n* Changes: https://flask.palletsprojects.com/en/3.0.x/changes/#version-3-0-0\r\n"
+             "* Milestone: https://github.com/pallets/flask/milestone/20?closed=1")
+
+
+@pytest.mark.parametrize("body,points", [
+    (FLASK_300, True),
+    ("See https://websockets.readthedocs.io/en/stable/project/changelog.html for details.", True),
+    ("See the [2.15.1 changelog](https://github.com/jpadilla/pyjwt/blob/2.15.1/CHANGELOG.rst) "
+     "for complete release details.", True),
+    ("https://pillow.readthedocs.io/en/stable/releasenotes/8.1.2.html", True),
+    ("## Changes\n* No changes\nSee the [Changelog](https://docs.dask.org/en/stable/changelog.html) "
+     "for more information.", True),
+    # list items that wrap onto the next lines are notes (pytest)
+    ("Deprecations\n------------\n\n-   [\\#6179](https://github.com/pytest-dev/pytest/issues/6179): The\n"
+     "    default value of `junit_family` option will change to `xunit2` in\n    pytest 6.0.\n\n"
+     "Full changelog: https://docs.pytest.org/en/stable/changelog.html", False),
+    # a paragraph of notes, then where the canonical copy is (hypothesis)
+    ("This patch fixes an IndexError in the shrinker's alternative-reduction pass when a re-randomised "
+     "attempt has fewer or differently aligned spans than the initial shrink target (issue #4977), which "
+     "could occur during target optimisation.\n\n*[The canonical version of these notes (with links) is on "
+     "readthedocs.](https://hypothesis.readthedocs.io/en/latest/changes.html#v6-170-35)*", False),
+    # GitHub's generated notes
+    ("## What's Changed\n* Drop Python 3.9 by @someone in https://github.com/o/r/pull/12\n\n"
+     "**Full Changelog**: https://github.com/o/r/compare/v1.0...v1.1", False),
+    ("- Removed `pkg.old`.", False),  # no link to notes elsewhere
+])
+def test_a_release_that_only_links_to_its_notes(body, points):
+    assert cl._points_elsewhere(body) is points
+
+
+def test_the_changelog_is_read_when_releases_only_link_to_it(monkeypatch):
+    # flask's releases name no change; CHANGES.rst names them
+    monkeypatch.setattr(cl, "get_pypi_info", lambda p: {"info": {"project_urls": {"Source": "https://github.com/o/r"}},
+                                                         "releases": {"2.2.5": [{}], "3.0.0": [{}]}})
+    monkeypatch.setattr(cl, "fetch_github_releases", lambda *a, **k: [{"tag_name": "3.0.0", "body": FLASK_300}])
+    monkeypatch.setattr(cl, "fetch_raw_changelog", lambda *a, **k: (
+        "Version 3.0.0\n-------------\n\n-   Remove previously deprecated code. :pr:`5223`\n"
+        "-   Importing ``escape`` and ``Markup`` from ``flask`` is removed. Import them directly from "
+        "``markupsafe`` instead.\n"))
+    monkeypatch.setattr(cl, "fetch_docs_release_notes", lambda *a, **k: None)
+    monkeypatch.setattr(cl, "fetch_migration_guides", lambda *a, **k: [])
+    monkeypatch.setattr(cl, "get_pypi_version_info", lambda *a: {"info": {"description": ""}})
+    r = cl.collect_changes("flask", "2.2.5", "3.0.0")
+    assert "changelog file" in r.sources_ok and r.versions_read == ["3.0.0"]
+    assert {e.api for e in r.entries} >= {"Markup", "escape"}

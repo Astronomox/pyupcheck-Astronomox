@@ -362,7 +362,7 @@ def run_check(package: str, target_version: str | None, directory: str,
 
     # deep mode: real API surface diff, argument-level precision
     precise_findings = []
-    confirmed: set[tuple[str, int, str]] = set()  # notes findings the API diff bears out
+    confirmed: set[tuple[str, int, str, str]] = set()  # notes findings the API diff bears out, by severity
     if deep:
         try:
             api_changes = get_api_changes(package, current, target_version)
@@ -381,14 +381,17 @@ def run_check(package: str, target_version: str | None, directory: str,
             # says more, marked verified. One they only call deprecated is
             # shown breaking: the API is gone from the target (scikit-learn's
             # notes deprecate sklearn.cross_validation in 0.18 and never say
-            # it went), and the notes' explanation and replacement go with it
+            # it went), and the notes' explanation and replacement go with it.
+            # The package's code deprecating what the notes deprecate
+            # verifies them; what the notes say breaks stays as they say
             noted = {(r.usage.file, r.usage.line, r.usage.attr_chain): r for r in risks}
             existing_keys = set()
             for pr in precise:
                 key = (pr.usage.file, pr.usage.line, pr.usage.attr_chain)
                 note = noted.get(key)
-                if note is not None and note.severity == "breaking":
-                    confirmed.add(key)
+                if note is not None and (note.severity == "breaking" or pr.severity == "deprecated"):
+                    if note.severity == pr.severity:
+                        confirmed.add((*key, pr.severity))
                     continue
                 if key in existing_keys:
                     continue
@@ -398,7 +401,7 @@ def run_check(package: str, target_version: str | None, directory: str,
                     "file": pr.usage.file, "line": pr.usage.line,
                     **cell_fields(pr.usage),
                     "code": pr.usage.code, "api": pr.usage.attr_chain,
-                    "severity": "breaking", "change_kind": pr.change.kind,
+                    "severity": pr.severity, "change_kind": pr.change.kind,
                     "change_description": f"{pr.reason}. {note.change.description}" if said and note else pr.reason,
                     "change_version": target_version,
                     "precise": True, "confidence": "high",
@@ -417,7 +420,7 @@ def run_check(package: str, target_version: str | None, directory: str,
             "confidence": getattr(r.change, "confidence", "medium"),
             "replacement": getattr(r.change, "replacement", None),
             **({"precise": True, "confidence": "high"}
-               if r.severity == "breaking" and (r.usage.file, r.usage.line, r.usage.attr_chain) in confirmed
+               if (r.usage.file, r.usage.line, r.usage.attr_chain, r.severity) in confirmed
                else {}),
         }
         for r in risks

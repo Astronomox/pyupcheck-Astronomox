@@ -40,9 +40,9 @@ def deep_check(package: str, from_version: str, to_version: str, directory: str 
 
     print(f"\n{len(risks)} FACT-BASED risks:")
     for r in risks:
-        print(f"  [BREAKING] {r.usage.file}:{r.usage.line}")
+        print(f"  [{r.severity.upper()}] {r.usage.file}:{r.usage.line}")
         print(f"    {r.reason}")
-    return False
+    return not any(r.severity == "breaking" for r in risks)
 
 
 if __name__ == "__main__":

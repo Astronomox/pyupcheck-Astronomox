@@ -730,6 +730,42 @@ def _follow_pointer(owner: str, repo: str, text: str) -> str | None:
     return None
 
 
+_NOTES_LINK = re.compile(r"(?i)https?://\S*?(?:change|histor|news|release[-_]?notes|what'?s.?new)")
+_URL = re.compile(r"\(?<?https?://\S+")
+_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)]|#{1,6})\s+(.*)")
+
+
+def _words(text: str) -> int:
+    """Words besides links and markup."""
+    return len(re.sub(r"[\[\]()<>*_`:\\#]", " ", _URL.sub(" ", text)).split())
+
+
+def _points_elsewhere(body: str) -> bool:
+    """Does a release only link to its notes? Flask's say what kind of
+    release it is, then "Changes: https://flask.palletsprojects.com/en/3.0.x/
+    changes/#version-3-0-0"; websockets' say "See https://websockets.
+    readthedocs.io/en/stable/project/changelog.html for details." Their
+    changes are in the changelog. A list item (with the lines it wraps onto)
+    that says more than a link and its label is notes, and so is prose
+    longer than a sentence or two: hypothesis writes its notes there."""
+    if not _NOTES_LINK.search(body):
+        return False
+    items: list[list[str]] = []
+    item: list[str] | None = None
+    for line in body.splitlines():
+        m = _ITEM.match(line)
+        if m:
+            item = [m.group(1)]
+            items.append(item)
+        elif item is not None and line[:1].isspace() and line.strip():
+            item.append(line)
+        else:
+            item = None
+    if items:
+        return all(_words(" ".join(it)) <= 3 for it in items)
+    return _words(body) <= 25
+
+
 def _changelog_in(owner: str, repo: str, text: str) -> tuple[str, bool]:
     """The changelog a file holds, or the one it points to; and whether
     that's certain: not when a file it names couldn't be read, as the text
@@ -1135,7 +1171,8 @@ def collect_changes(package: str, current_version: str, target_version: str,
                         # sectioned bodies still carry their own version headers
                         all_entries.extend(parse_sectioned_changelog(body, package, versions_seen))
                         continue
-                    versions_seen.add(ver)
+                    if not _points_elsewhere(body):  # else the changelog has this release's notes
+                        versions_seen.add(ver)
                     all_entries.extend(parse_changelog_text(body, ver))
             except Exception as e:
                 failed.append(f"GitHub releases ({_short_err(e)})")
