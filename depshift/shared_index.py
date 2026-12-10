@@ -6,7 +6,10 @@ anonymous user 60 API requests an hour. A scheduled job on pyupcheck's
 repository (.github/workflows/index.yml) reads them for popular packages
 the way a check does and publishes what it fetched as the files of the
 ``index`` pre-release: one file per package, and a manifest giving each
-file's size and SHA-256.
+file's size and SHA-256. It also publishes the API surfaces deep mode
+compares (what each version defines, read from its code), one LZMA file per
+package holding the versions whose notes it reads, so a deep check needn't
+download and read those versions itself.
 
 A check reads the manifest (kept for six hours) and, for each dependency the
 index has, downloads its file once, verifies it, and adds its entries to the
@@ -55,6 +58,8 @@ SERIES_BACK = 6  # earlier feature series whose upgrades to the latest the index
 _MAX_MANIFEST = 4 << 20   # bytes downloaded
 _MAX_FILE = 16 << 20
 _MAX_EXPANDED = 96 << 20  # bytes once decompressed
+_MAX_SURFACE = 32 << 20   # one version's surface, as JSON
+_SURFACES_BUDGET = 64 << 20  # one package's surfaces as written in its file (quoted), under _MAX_EXPANDED
 
 # What a file may hold, and the type of each value: release-notes entries of
 # the package's own repository (key "kind:owner/repo...") or project ("kind:name...").
@@ -64,6 +69,7 @@ _REPO_KEYS: dict[str, type] = {
 }
 _PROJECT_KEYS: dict[str, type] = {"linked-changelog2": str, "pypi2": dict}  # pypi2 for one release only
 _FILE = re.compile(r"[a-z0-9][a-z0-9-]*\.[0-9a-f]{16}\.json\.gz")
+_SURFACE_FILE = re.compile(r"[a-z0-9][a-z0-9-]*\.[0-9a-f]{16}\.surfaces\.json\.xz")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 _lock = threading.Lock()
@@ -71,6 +77,9 @@ _off = False
 _manifest: tuple[float, dict] | None = None  # (when read, the manifest; {} if there is none)
 _taken: set[str] = set()  # files added, or tried, this run
 _added = [0, 0]           # packages and entries added this run
+_surface_files: dict[str, bytes | None] = {}  # surface files read this run (compressed)
+_surface_locks: dict[str, threading.Lock] = {}
+_surfaces_taken = [0]     # versions' surfaces taken this run
 
 
 def disable() -> None:
@@ -81,6 +90,88 @@ def disable() -> None:
 def added() -> tuple[int, int]:
     """How many packages, and entries, this run took from the index."""
     return _added[0], _added[1]
+
+
+def surfaces_added() -> int:
+    """How many versions' API surfaces this run took from the index."""
+    return _surfaces_taken[0]
+
+
+def surface(package: str, version: str, fmt: str) -> dict | None:
+    """The index's copy of ``package``'s API surface at ``version``, if it
+    has one in format ``fmt`` (as apisurface.surface_doc makes it; the
+    caller checks its shape). The package's file is downloaded at most once
+    a run and verified against the manifest."""
+    if _off or cache._disabled:
+        return None
+    base = _base()
+    if base is None:
+        return None
+    section = _current_manifest(base).get("surfaces")
+    if not (isinstance(section, dict) and section.get("format") == fmt
+            and isinstance(section.get("packages"), dict)):
+        return None
+    item = section["packages"].get(_normalize(package))
+    if not _valid_item(item, _SURFACE_FILE) or _lzma() is None:
+        return None
+    with _lock:
+        lock = _surface_locks.setdefault(item[0], threading.Lock())
+    with lock:  # a check asks for both ends of an upgrade at once: download it once
+        if item[0] not in _surface_files:
+            _surface_files[item[0]] = _download(base, item)
+        data = _surface_files[item[0]]
+    text = (_surfaces_in(data, fmt) or {}).get(version) if data else None
+    if not isinstance(text, str) or len(text) > _MAX_SURFACE:
+        return None
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return None
+    with _lock:
+        _surfaces_taken[0] += 1
+    return doc
+
+
+def _download(base: str, item: list) -> bytes | None:
+    """One index file, if it is the size and SHA-256 the manifest says."""
+    try:
+        resp = _http.http_get(base + item[0], max_bytes=_MAX_FILE, timeout=30)
+    except Exception:
+        return None
+    data = resp.content
+    if resp.status_code != 200 or len(data) != item[1] or hashlib.sha256(data).hexdigest() != item[2]:
+        return None
+    return data
+
+
+def _lzma():
+    """The lzma module; None where Python was built without it (pyenv
+    without liblzma), and a check extracts surfaces instead of downloading
+    files it can't read."""
+    try:
+        import lzma
+    except ImportError:
+        return None
+    return lzma
+
+
+def _surfaces_in(data: bytes, fmt: str) -> dict | None:
+    """A surface file's versions, each surface's JSON text by version."""
+    lzma = _lzma()
+    if lzma is None:
+        return None
+    try:
+        d = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
+        raw = d.decompress(data, _MAX_EXPANDED)
+        if not d.eof:
+            return None  # cut short, or more than _MAX_EXPANDED
+        doc = json.loads(raw)
+    except Exception:  # not a surface file: extract them instead
+        return None
+    if not (isinstance(doc, dict) and doc.get("schema") == SCHEMA and doc.get("format") == fmt
+            and isinstance(doc.get("surfaces"), dict)):
+        return None
+    return {v: t for v, t in doc["surfaces"].items() if isinstance(v, str) and isinstance(t, str)}
 
 
 def seed(package: str, repo: tuple[str, str] | None) -> int:
@@ -151,10 +242,10 @@ def _valid_manifest(doc) -> TypeGuard[dict]:
     return isinstance(doc, dict) and doc.get("schema") == SCHEMA and isinstance(doc.get("packages"), dict)
 
 
-def _valid_item(item) -> TypeGuard[list]:
+def _valid_item(item, name: re.Pattern = _FILE) -> TypeGuard[list]:
     """[file, size, sha256, built]: a file name that is safe in a URL."""
     return (isinstance(item, list) and len(item) >= 3
-            and isinstance(item[0], str) and bool(_FILE.fullmatch(item[0]))
+            and isinstance(item[0], str) and bool(name.fullmatch(item[0]))
             and type(item[1]) is int and 0 < item[1] <= _MAX_FILE
             and isinstance(item[2], str) and bool(_SHA256.fullmatch(item[2])))
 
@@ -162,15 +253,13 @@ def _valid_item(item) -> TypeGuard[list]:
 def _take(base: str, item: list, package: str, scope: str | None) -> int:
     """Download one package's file, verify it, and add its entries to the
     cache; once per file (a marker in the cache says it was added)."""
-    file, size, digest = item[0], item[1], item[2]
-    marker = f"index-file:{file}"
+    marker = f"index-file:{item[0]}"
     if cache.cache_get(marker, cache.IMMUTABLE_TTL):
         return 0
+    data = _download(base, item)
+    if data is None:
+        return 0
     try:
-        resp = _http.http_get(base + file, max_bytes=_MAX_FILE, timeout=30)
-        data = resp.content
-        if resp.status_code != 200 or len(data) != size or hashlib.sha256(data).hexdigest() != digest:
-            return 0
         doc = json.loads(_expand(data))
     except Exception:
         return 0
@@ -264,7 +353,8 @@ def ranges(info: dict) -> list[tuple[str, str]]:
     return [(finals[s], finals[latest]) for s in starts]
 
 
-def build(names, out: str, previous: str | None = INDEX_URL, minutes: float = 40, log=print) -> dict:
+def build(names, out: str, previous: str | None = INDEX_URL, minutes: float = 40, log=print,
+          surface_minutes: float = 20) -> dict:
     """Read each package's release notes the way a check does and write the
     index to ``out``: files/ (one per package), the manifest, and keep.txt
     (the files to keep published: this build's and the previous one's, which
@@ -272,7 +362,9 @@ def build(names, out: str, previous: str | None = INDEX_URL, minutes: float = 40
 
     It starts from the ``previous`` index's entries, so only what has aged
     (or a new release made stale) is fetched again; a package that can't be
-    read in time keeps its previous file."""
+    read in time keeps its previous file. Then, for up to
+    ``surface_minutes``, it adds the API surfaces of the versions whose notes
+    it read; those never change, so only new versions are extracted."""
     from depshift import __version__, changelog
     global _off
     _off = True  # the checks below read the network, not the index they make
@@ -298,17 +390,93 @@ def build(names, out: str, previous: str | None = INDEX_URL, minutes: float = 40
             item = old_items[name]  # still published: keep it
         if item is not None:
             manifest["packages"][name] = item
+    manifest["surfaces"] = _build_surfaces(wanted, files, old, previous, surface_minutes, log)
     with open(os.path.join(out, MANIFEST), "wb") as f:
         f.write(_pack(manifest))
     keep = {MANIFEST} | {i[0] for i in manifest["packages"].values()}
     keep |= {i[0] for i in old_items.values() if _valid_item(i)}
+    keep |= {i[0] for i in manifest["surfaces"]["packages"].values()}
+    keep |= {i[0] for i in _surface_items(old, any_format=True).values()}
     with open(os.path.join(out, "keep.txt"), "w", encoding="utf-8") as f:
         f.write("".join(f"{k}\n" for k in sorted(keep)))
     return manifest
 
 
-def _built(item) -> int:
-    return item[3] if _valid_item(item) and len(item) > 3 and type(item[3]) is int else 0
+def _built(item, name: re.Pattern = _FILE) -> int:
+    return item[3] if _valid_item(item, name) and len(item) > 3 and type(item[3]) is int else 0
+
+
+def _surface_items(manifest: dict, any_format: bool = False) -> dict:
+    """A manifest's surface files, if they are in this pyupcheck's format
+    (or in any, for the files to keep published)."""
+    from depshift.apisurface import SURFACE_FORMAT
+    section = manifest.get("surfaces")
+    if not (isinstance(section, dict) and isinstance(section.get("packages"), dict)
+            and (any_format or section.get("format") == SURFACE_FORMAT)):
+        return {}
+    return {n: i for n, i in section["packages"].items() if _valid_item(i, _SURFACE_FILE)}
+
+
+def surface_versions(info: dict) -> list[str]:
+    """The versions whose API surfaces the index carries, newest first: both
+    ends of each upgrade whose notes it reads."""
+    from packaging.version import Version
+    versions = {v for pair in ranges(info) for v in pair}
+    return sorted(versions, key=Version, reverse=True)
+
+
+def _build_surfaces(wanted, files: str, old: dict, previous: str | None, minutes: float, log) -> dict:
+    from depshift.apisurface import SURFACE_FORMAT
+    deadline = time.monotonic() + minutes * 60
+    old_items = _surface_items(old)
+    out = {}
+    for name in sorted(wanted, key=lambda n: (_built(old_items.get(n), _SURFACE_FILE), n)):
+        item = None
+        if time.monotonic() < deadline:
+            try:
+                item = _build_package_surfaces(name, files, old_items.get(name), previous, deadline)
+            except Exception as e:
+                log(f"{name} (API surfaces): {type(e).__name__}: {e}")
+        if item is None:
+            item = old_items.get(name)  # still published: keep it
+        if item is not None:
+            out[name] = item
+    return {"format": SURFACE_FORMAT, "packages": out}
+
+
+def _build_package_surfaces(name: str, files: str, old_item, previous: str | None, deadline: float) -> list | None:
+    """One package's surface file: the previous file's surfaces of versions
+    still wanted (a release's code never changes), and the others extracted."""
+    from depshift import apisurface, changelog
+    wanted = surface_versions(changelog.get_pypi_info(name))
+    have: dict[str, str] = {}
+    data = _download(previous, old_item) if previous and old_item else None
+    if data is not None:
+        have = {v: t for v, t in (_surfaces_in(data, apisurface.SURFACE_FORMAT) or {}).items() if v in wanted}
+    for version in wanted:
+        if version not in have and time.monotonic() < deadline:
+            surf = apisurface.extract_surface(name, version)
+            if surf is not None:
+                have[version] = json.dumps(apisurface.surface_doc(surf), separators=(",", ":"), sort_keys=True)
+    kept, size = {}, 0
+    for version in wanted:  # newest first, as many as a check will read back
+        text = have.get(version)
+        if text is None or len(text) > _MAX_SURFACE:
+            continue
+        quoted = len(json.dumps(text))  # its size in the file
+        if size + quoted <= _SURFACES_BUDGET:
+            kept[version] = text
+            size += quoted
+    if not kept:
+        return None
+    data = _pack_xz({"schema": SCHEMA, "package": name, "format": apisurface.SURFACE_FORMAT, "surfaces": kept})
+    digest = hashlib.sha256(data).hexdigest()
+    if old_item and old_item[2] == digest:
+        return old_item  # the same file, already published
+    file = f"{name}.{digest[:16]}.surfaces.json.xz"
+    with open(os.path.join(files, file), "wb") as f:
+        f.write(data)
+    return [file, len(data), digest, round(time.time())]
 
 
 def _build_one(name: str, files: str, old_item, previous: str | None, changelog) -> list | None:
@@ -340,6 +508,15 @@ def _pack(doc: dict) -> bytes:
     return gzip.compress(json.dumps(doc, separators=(",", ":"), sort_keys=True).encode(), 9, mtime=0)
 
 
+def _pack_xz(doc: dict) -> bytes:
+    """LZMA, which finds what versions of a package's API have in common:
+    sqlalchemy's 9 surfaces take 407 KB instead of 1.7 MB as gzip. Preset 6
+    needs 9 MiB to read back, where 9 would need 65."""
+    import lzma
+    return lzma.compress(json.dumps(doc, separators=(",", ":"), sort_keys=True).encode(),
+                         format=lzma.FORMAT_XZ, preset=6)
+
+
 def main(argv=None) -> int:
     import argparse
     ap = argparse.ArgumentParser(prog="python -m depshift.shared_index",
@@ -351,11 +528,15 @@ def main(argv=None) -> int:
     b.add_argument("--previous", default=INDEX_URL, help="the published index to start from ('' for none)")
     b.add_argument("--minutes", type=float, default=40,
                    help="stop reading after this long; packages not reached keep their last files")
+    b.add_argument("--surface-minutes", type=float, default=20,
+                   help="then extract API surfaces for this long; versions not reached are added next time")
     args = ap.parse_args(argv)
     with open(args.packages, encoding="utf-8") as f:
         names = [line.split("#", 1)[0].strip() for line in f]
-    manifest = build([n for n in names if n], args.out, previous=args.previous or None, minutes=args.minutes)
-    print(f"{len(manifest['packages'])} packages in {args.out}")
+    manifest = build([n for n in names if n], args.out, previous=args.previous or None, minutes=args.minutes,
+                     surface_minutes=args.surface_minutes)
+    print(f"{len(manifest['packages'])} packages, {len(manifest['surfaces']['packages'])} with API surfaces, "
+          f"in {args.out}")
     return 0
 
 

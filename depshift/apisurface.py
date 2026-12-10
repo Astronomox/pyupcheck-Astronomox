@@ -738,25 +738,21 @@ def _resolve_star_imports(surface: APISurface, stars: dict[str, list[tuple[int, 
             break
 
 
+SURFACE_FORMAT = "surface12"  # the cache's (and the shared index's) format; a new one re-extracts
+
+
 def extract_surface(package: str, version: str, _follow: bool = True) -> APISurface | None:
-    """Download a version and extract its public API surface (cached)."""
-    key = f"surface12:{package}:{version}"
+    """Download a version and extract its public API surface (cached). The
+    shared index's copy, if it has one, saves the download."""
+    key = f"{SURFACE_FORMAT}:{package}:{version}"
     cached = cache_get(key, IMMUTABLE_TTL)
     if cached is not None:
-        surf = APISurface(version=version)
-        surf.modules = set(cached["modules"])
-        surf.classes = set(cached["classes"])
-        surf.names = set(cached["names"])
-        surf.functions = {
-            k: FuncSig(**v) for k, v in cached["functions"].items()
-        }
-        surf.exports = {k: set(v) for k, v in cached.get("exports", {}).items()}
-        surf.bases = cached.get("bases", {})
-        surf.attributes = set(cached.get("attributes", []))
-        surf.instance_attributes = set(cached.get("instance_attributes", []))
-        surf.deprecated = dict(cached.get("deprecated", {}))
-        surf.deprecated_params = {k: dict(v) for k, v in cached.get("deprecated_params", {}).items()}
-        return surf
+        return surface_from_doc(cached, version)
+    from depshift import shared_index
+    doc = shared_index.surface(package, version, SURFACE_FORMAT)
+    if doc is not None and valid_surface_doc(doc):
+        cache_set(key, doc)
+        return surface_from_doc(doc, version)
 
     dist = _find_sdist_or_wheel_url(package, version)
     if not dist:
@@ -777,25 +773,73 @@ def extract_surface(package: str, version: str, _follow: bool = True) -> APISurf
     else:
         surface = build_surface(version, sources, extensions)
 
-    cache_set(key, {
-        "modules": list(surface.modules),
-        "classes": list(surface.classes),
-        "names": list(surface.names),
+    cache_set(key, surface_doc(surface))
+    return surface
+
+
+def surface_doc(surface: APISurface) -> dict:
+    """A surface as the cache and the shared index keep it: JSON, sorted."""
+    return {
+        "modules": sorted(surface.modules),
+        "classes": sorted(surface.classes),
+        "names": sorted(surface.names),
         "functions": {
             k: {"name": v.name, "params": v.params, "has_varargs": v.has_varargs,
                 "has_kwargs": v.has_kwargs, "is_async": v.is_async,
                 "required": v.required, "kwonly": v.kwonly, "posonly": v.posonly,
                 "returns": v.returns}
-            for k, v in surface.functions.items()
+            for k, v in sorted(surface.functions.items())
         },
-        "exports": {k: sorted(v) for k, v in surface.exports.items()},
-        "bases": surface.bases,
+        "exports": {k: sorted(v) for k, v in sorted(surface.exports.items())},
+        "bases": dict(sorted(surface.bases.items())),
         "attributes": sorted(surface.attributes),
         "instance_attributes": sorted(surface.instance_attributes),
-        "deprecated": surface.deprecated,
-        "deprecated_params": surface.deprecated_params,
-    })
-    return surface
+        "deprecated": dict(sorted(surface.deprecated.items())),
+        "deprecated_params": {k: dict(sorted(v.items())) for k, v in sorted(surface.deprecated_params.items())},
+    }
+
+
+def surface_from_doc(doc: dict, version: str) -> APISurface:
+    surf = APISurface(version=version)
+    surf.modules = set(doc["modules"])
+    surf.classes = set(doc["classes"])
+    surf.names = set(doc["names"])
+    surf.functions = {k: FuncSig(**v) for k, v in doc["functions"].items()}
+    surf.exports = {k: set(v) for k, v in doc.get("exports", {}).items()}
+    surf.bases = doc.get("bases", {})
+    surf.attributes = set(doc.get("attributes", []))
+    surf.instance_attributes = set(doc.get("instance_attributes", []))
+    surf.deprecated = dict(doc.get("deprecated", {}))
+    surf.deprecated_params = {k: dict(v) for k, v in doc.get("deprecated_params", {}).items()}
+    return surf
+
+
+_SIG_KEYS: dict[str, type | tuple[type, ...]] = {
+    "name": str, "params": list, "has_varargs": bool, "has_kwargs": bool, "is_async": bool,
+    "required": list, "kwonly": list, "posonly": list, "returns": (str, type(None))}
+
+
+def valid_surface_doc(doc) -> bool:
+    """Is ``doc`` a surface in exactly the shape surface_doc makes? For
+    surfaces from the shared index: what doesn't fit is extracted from the
+    package instead."""
+    def strs(v) -> bool:
+        return type(v) is list and all(type(x) is str for x in v)
+
+    def str_map(v, ok) -> bool:
+        return type(v) is dict and all(type(k) is str and ok(x) for k, x in v.items())
+
+    def sig(v) -> bool:
+        return (type(v) is dict and v.keys() == _SIG_KEYS.keys()
+                and all(isinstance(v[k], t) and (t is not list or strs(v[k])) for k, t in _SIG_KEYS.items()))
+
+    return (type(doc) is dict
+            and all(strs(doc.get(k)) for k in ("modules", "classes", "names", "attributes", "instance_attributes"))
+            and str_map(doc.get("functions"), sig)
+            and str_map(doc.get("exports"), strs)
+            and str_map(doc.get("bases"), strs)
+            and str_map(doc.get("deprecated"), lambda x: type(x) is str)
+            and str_map(doc.get("deprecated_params"), lambda x: str_map(x, lambda m: type(m) is str)))
 
 
 def _pinned_deps(package: str, version: str) -> list[tuple[str, str]]:

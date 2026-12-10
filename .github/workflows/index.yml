@@ -4,8 +4,10 @@ name: Shared index
 # way a check does and publishes what it fetched, one file per package, as
 # the assets of the "index" pre-release. pyupcheck downloads the file of each
 # dependency it checks instead of making dozens of requests per package
-# (depshift/shared_index.py). Each build starts from the published index, so
-# only what has aged, or a new release made stale, is fetched again.
+# (depshift/shared_index.py), and the API surfaces --deep compares instead of
+# downloading each package. Each build starts from the published index, so
+# only what has aged, or a new release made stale, is fetched again, and only
+# new versions' surfaces are read (a release's code never changes).
 on:
   schedule:
     - cron: "37 1 * * *"   # daily
@@ -39,14 +41,14 @@ jobs:
           python-version: "3.13"
       - name: Install
         run: pip install -e .
-      - name: Read release notes
+      - name: Read release notes and API surfaces
         env:
           GH_TOKEN: ${{ github.token }}  # GitHub's API: 1,000 requests an hour with it
           PYUPCHECK_NO_GH_AUTH: "1"
           PYUPCHECK_CACHE_DIR: ${{ runner.temp }}/pyupcheck-cache
           FRESH: ${{ inputs.fresh }}  # empty on the daily run
         run: |
-          args=(shared-index/packages.txt _index --minutes 45)
+          args=(shared-index/packages.txt _index --minutes 40 --surface-minutes 20)
           if [ "$FRESH" = true ]; then args+=(--previous ""); fi
           python -m depshift.shared_index build "${args[@]}"
       - name: Publish

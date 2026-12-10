@@ -48,6 +48,9 @@ def _no_shared_index(monkeypatch):
     monkeypatch.setattr(shared, "_manifest", None)
     monkeypatch.setattr(shared, "_taken", set())
     monkeypatch.setattr(shared, "_added", [0, 0])
+    monkeypatch.setattr(shared, "_surface_files", {})
+    monkeypatch.setattr(shared, "_surface_locks", {})
+    monkeypatch.setattr(shared, "_surfaces_taken", [0])
 
 
 @pytest.fixture(autouse=True)

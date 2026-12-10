@@ -346,6 +346,8 @@ Reading one package's release notes takes dozens of requests: GitHub releases, c
 
 A check downloads the file of each dependency the index has, verifies it against the SHA-256 in the index's manifest, and adds its entries to your cache. Each entry is dated to when it was fetched. From there everything works as before. The results are the same, and so are the freshness rules: notes fetched before a newer release came out are fetched again, live. pyupcheck only takes entries for the package's own project and repository, and asks PyPI for its version lists itself.
 
+For `--deep`, the index also carries API surfaces: what each package's code defines, as `--deep` reads it, at both ends of the upgrades whose notes it reads (the latest release, the first of its series, and the last of each of the six series before it). A package's surfaces are one LZMA-compressed file. SQLAlchemy's 8 versions take 298 KB, where reading one version's code means downloading 2.1 MB; numpy's take 141 KB, where one version is 15.7 MB. When `--deep` needs one of those versions, it downloads the package's file once, verifies it against the manifest the same way, and takes a surface only if it has exactly the shape pyupcheck's own reading makes. Other versions are downloaded and read as before. The file holds every version the index has, so downloading it doesn't say which one you use.
+
 - `PYUPCHECK_INDEX=off`, or `--no-cache`, turns it off.
 - To read another index, set `PYUPCHECK_INDEX` to its https address. You can build one, for example for your own packages, with `python -m depshift.shared_index build packages.txt out/`, and serve `out/` from anywhere over https.
 - Each download names one dependency, just as fetching that package's notes from GitHub does. Nothing else about your project is sent.
@@ -365,7 +367,7 @@ The index's selection and arrangement are licensed [CC BY 4.0](https://creativec
 - Dynamic import detection (`importlib.import_module`, `__import__`) and written-out `getattr(np, "float_")`, which `migrate` rewrites too
 - Changelog sources: GitHub releases (and their Atom feed when the API is rate limited), changelog files in any common name and folder, the changelog link on the PyPI page, per-version release notes in project docs, migration guides, and PyPI descriptions. It understands Keep a Changelog, towncrier, reST and Markdown tables, nested lists, and removals scheduled for a later version ("will be removed in 2.0")
 - Polite with the network: at most 8 requests to a host at a time, a single retry after HTTP 429, and one listing call per repository when a GitHub token is set
-- [Shared index](#shared-index): the release notes of 100 popular packages, fetched once a day for everyone, downloaded as one verified file per package
+- [Shared index](#shared-index): the release notes of 100 popular packages, fetched once a day for everyone, downloaded as one verified file per package, and the API surfaces `--deep` compares
 - Works for any PyPI package: resolves import names (`pyyaml` -> `yaml`), namespace packages, C extensions, `src/` layouts
 - Parses requirements*.txt, pyproject.toml, Pipfile, setup.cfg, setup.py, environment.yml
 - Response cache in one compressed SQLite database, each kind of data kept as long as it stays true: PyPI's version lists 24 hours, release notes 7 days or until a newer release, where a project keeps its notes 30 days, what a published release contains 90 days. It stays under 300 MB, dropping what was used least recently (`--no-cache` to bypass, `cache-clear` to wipe)
