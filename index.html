@@ -235,7 +235,6 @@ section{padding:96px 0;position:relative}
   font:500 .8rem/1 var(--ff-mono);color:var(--term-dim)}
 .code-card .bar button{border:2px solid #3a3d42;background:#24262a;color:#e7e5e4;border-radius:7px;font:600 .78rem/1 var(--ff-title);padding:7px 10px;cursor:pointer}
 .code-card .bar button:hover{border-color:var(--t-green);color:var(--t-green)}
-.code-card .bar{gap:10px}.code-card .bar span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.code-card .bar button{flex-shrink:0}
 .code-card pre{padding:18px;font-size:clamp(.74rem,1.2vw,.86rem);line-height:1.7;overflow-x:auto}
 .y-k{color:var(--t-blue)}.y-s{color:#a5d6ff}.y-c{color:var(--term-dim)}
 
@@ -272,16 +271,7 @@ section{padding:96px 0;position:relative}
 .final-card .cta-row{margin-top:16px}
 .final-card .btn{border-color:#1a1a1a;box-shadow:3px 3px 0 #1a1a1a;background:#fff;color:#1a1a1a}
 .final-card .btn.primary{background:#1a1a1a;color:#FFF8F0}
-@media (max-width:860px){.final-card{grid-template-columns:minmax(0,1fr)}}
-/* phones: the command on its own line, Copy under it, so neither is ever cut off */
-@media (max-width:440px){
-  .install{flex-direction:column}
-  .install code{padding:14px;font-size:.88rem}
-  .copy{border-left:0;border-top:var(--b);border-radius:0 0 7px 7px;padding:12px 18px}
-  .final-card{padding:24px 20px}
-  .final-card .copy{border-top-color:#1a1a1a}
-}
-@media (max-width:340px){.install code{font-size:.78rem;padding:14px 12px}}
+@media (max-width:860px){.final-card{grid-template-columns:1fr}}
 footer{border-top:var(--b);padding:28px 0 40px;font-size:.9rem;color:var(--muted)}
 footer .wrap{display:flex;flex-wrap:wrap;gap:16px 28px;justify-content:space-between;align-items:center}
 footer nav{display:flex;flex-wrap:wrap;gap:18px}
