@@ -485,6 +485,7 @@ What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)):
 
 | Version | Date | Highlights |
 |---|---|---|
+| 0.28.0 | 2026-12-10 | `--deep` reads what a package's own code says is deprecated (pydantic 1.10 to 2.14: 18 APIs); the shared index carries the API surfaces `--deep` compares, so a cold `check-all --deep` of 69 dependencies transfers 6.7 MB instead of 11.9 MB, in 10.9 s instead of 13.6 s; with the index, release notes alone catch 86.9% of breaking lines again, and `migrate` gets 8 of 8 |
 | 0.27.1 | 2026-12-09 | Repeat checks about 4× faster: what release notes say is kept, not parsed again on every run; a repeat `check-all --deep` of 69 dependencies takes 2.0 s instead of 8.1 s |
 | 0.27.0 | 2026-12-06 | A [shared index](#shared-index) of 100 popular packages' release notes, built daily: a cold `check-all --deep` of 69 dependencies makes 170 requests instead of 895, none of them to GitHub's API; a request that failed is never cached as an answer; a project without GitHub releases isn't asked about on every run |
 | 0.26.0 | 2026-12-06 | The cache is one compressed SQLite database: 2.2 MB in one file instead of 13.5 MB in 255 for 69 dependencies; a changelog link that always fails is remembered; reading release notes is its own module |
