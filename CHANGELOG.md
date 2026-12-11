@@ -2,6 +2,18 @@
 
 All notable changes to pyupcheck are documented here. Times were measured on a cloud machine with a fast connection to PyPI and GitHub unless an entry says otherwise. Byte and request counts don't depend on the machine; times mostly depend on the connection (see 0.28.1).
 
+## [0.28.2] - 2026-12-11
+
+### Fixed
+- **A line is counted and listed once per note.** `select(Item).c.name` uses both `.c` and `.c.name`, and each matched SQLAlchemy 2.1's removal of `.c` (reported since 0.28.1), so a project with two such lines showed "4 BREAKING" above the 2 lines it listed. The terminal, SARIF and GitHub annotations listed each line once, but the counts, JSON, the Markdown and HTML reports, the pull request comment and `explain` took every match. Findings are now one per line and note everywhere, so what is counted is what is listed.
+- **A note about some calls no longer flags every call.** Found by checking the Python Data Science Handbook's notebooks again with `--deep`, which gave 151 deprecated findings where 0.24.0 gave 2:
+  - NumPy 1.12's "`np.linspace` now raises DeprecationWarning when num cannot be safely interpreted as an integer" made every `np.linspace` call deprecated (123 lines), `np.linspace(0, 15, 1000)` among them. An API that warns only under a condition is now worth a look, not deprecated; one that warns "when called" still is.
+  - SciPy 1.2's "The functions ``hyp2f0``, ``hyp1f2`` and ``hyp3f0`` in ``scipy.special`` have been deprecated" flagged every use of `scipy.special` in the notebooks (`erf`, `gamma` and four more functions, and the import: 14 lines). Names listed "in" a module are now that module's, and the module itself isn't what changed.
+  - scikit-image 0.26's "In `skimage.transform`, deprecate the use of scalar `scale` ..." flagged the notebooks' `skimage.transform` imports and every `resize` and `rescale` (8 lines). It now flags none of them, and passing `scale=` to a function of `skimage.transform` is no lead either: the note is about geometric transform constructors it doesn't name.
+  - With `--deep`, SciPy 1.0's "Positional arguments of `pdist` and `cdist` should be replaced with their keyword version" no longer flags `cdist(XA, XB)` (2 lines). A note about passing arguments by position now skips a call the new version takes as written: its signature has keyword-only parameters, and each argument passed lands on the parameter it did before.
+
+The notebooks now give 126 breaking lines and 4 deprecated, each checked: the 123 lines 0.24.0 reported breaking (it counted one of them twice), two `MDS(dissimilarity=...)` calls (scikit-learn 1.10 removed the parameter), one `hog(visualise=True)` (removed in scikit-image 0.16), and two `legend(ncol=2)` calls (renamed `ncols` in Matplotlib 3.6) beside 0.24.0's 2 deprecated pandas lines. The 2018 Flask app still gives 17 breaking lines and 2 deprecated, the 69-dependency project none. The benchmark is unchanged: release notes alone catch 86.9% of breaking lines and `--deep` 100%, with no false alarms, and `migrate` rewrites 8 of 8 cases exactly.
+
 ## [0.28.1] - 2026-12-11
 
 ### Fixed
