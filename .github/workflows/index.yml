@@ -10,7 +10,7 @@ name: Shared index
 # new versions' surfaces are read (a release's code never changes).
 on:
   schedule:
-    - cron: "37 1 * * *"   # daily
+    - cron: "37 1,7,13,19 * * *"   # every six hours: checks use a release list for a day after it is read
   workflow_dispatch:
     inputs:
       fresh:

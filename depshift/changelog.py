@@ -136,14 +136,67 @@ def fetch_project_json(package: str) -> dict:
 
 def get_pypi_info(package: str, fresh: bool = False) -> dict:
     """A project's PyPI metadata, slimmed (cached; ``fresh`` asks PyPI again
-    and refreshes the cache, for spotting new releases)."""
+    and refreshes the cache, for spotting new releases). Not cached, the
+    shared index's copy is used when it is current (a few KB where PyPI's
+    document can be megabytes)."""
     key = f"pypi2:{package}"
     cached = None if fresh else cache_get(key)
     if cached is not None:
         return cached
-    data = slim_project(fetch_project_json(package))
-    cache_set(key, data)
+    data = None if fresh else _release_list_from_index(package)
+    if data is None:
+        data = slim_project(fetch_project_json(package))
+        cache_set(key, data)
     return data
+
+
+_BEHIND_AT_MOST = 5  # releases the index's list may lack and still be used
+
+
+def _release_list_from_index(package: str) -> dict | None:
+    """The shared index's copy of the project's release list, brought up to
+    date: PyPI's releases feed names the newest 40 releases, and each one
+    the copy lacks (fetched since) is added from its own small document.
+    It is cached as fetched when the index fetched it, so it is kept no
+    longer than a copy fetched then. None when the index has none, the feed
+    can't be read, or the copy is more than a few releases behind."""
+    got = shared_index.project(package)
+    if got is None:
+        return None
+    fetched, data = got
+    recent = recent_versions(package)
+    if recent is None:
+        return None
+    releases = data["releases"]
+    missing = [v for v in dict.fromkeys(recent) if v not in releases]
+    if len(missing) > _BEHIND_AT_MOST:
+        return None
+    for version in missing:
+        try:
+            files = get_pypi_version_info(package, version, ttl=DEFAULT_TTL).get("urls") or []
+        except Exception:
+            return None
+        times = [f["upload_time"] for f in files if f.get("upload_time")]
+        releases[version] = ([{"upload_time": min(times) if times else "",
+                               "yanked": all(f.get("yanked") for f in files)}] if files else [])
+        _maybe_latest(data["info"], version, files)
+    from depshift.cache import merge
+    merge([(f"pypi2:{package}", fetched, data)])
+    return data
+
+
+def _maybe_latest(info: dict, version: str, files: list) -> None:
+    """A release added to the list is the latest (PyPI's info.version) when
+    it is a final release, not yanked, and newer than the latest known."""
+    from packaging.version import InvalidVersion, Version
+    try:
+        v = Version(version)
+        if v.is_prerelease or v.is_devrelease or not files or all(f.get("yanked") for f in files):
+            return
+        if v > Version(info.get("version") or "0"):
+            info["version"] = version
+    except InvalidVersion:
+        return
 
 
 def get_pypi_version_info(package: str, version: str, ttl: int = IMMUTABLE_TTL) -> dict:

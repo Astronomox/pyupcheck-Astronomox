@@ -51,6 +51,19 @@ def _no_shared_index(monkeypatch):
     monkeypatch.setattr(shared, "_surface_files", {})
     monkeypatch.setattr(shared, "_surface_locks", {})
     monkeypatch.setattr(shared, "_surfaces_taken", [0])
+    monkeypatch.setattr(shared, "_projects_tried", set())
+
+
+@pytest.fixture(autouse=True)
+def _no_installed_copies(monkeypatch):
+    """Deep mode never reads this machine's installed packages in tests
+    (their own tests point it at folders they make)."""
+    import depshift.apisurface as api
+    monkeypatch.setattr(api, "_this_python", False)
+    monkeypatch.setattr(api, "_projects", [])
+    monkeypatch.setattr(api, "_site_dirs", None)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.delenv("CONDA_PREFIX", raising=False)
 
 
 @pytest.fixture(autouse=True)

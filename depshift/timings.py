@@ -1,0 +1,132 @@
+"""Where a run's time goes, for ``--timings``: starting up, each stage of the
+checks (summed over the dependencies checked in parallel), the network by
+site, and the local cache.
+
+Recording is always on and costs next to nothing (a few counters per
+request, stage and cache read); ``--timings`` only prints it. The report
+goes to stderr, so a JSON report on stdout stays as it is.
+"""
+
+from __future__ import annotations
+
+import platform
+import sys
+import threading
+import time
+from collections import defaultdict
+from contextlib import contextmanager
+from urllib.parse import urlsplit
+
+import depshift
+
+_lock = threading.Lock()
+_stages: dict[str, list[float]] = defaultdict(lambda: [0.0, 0])   # name -> [seconds, count]
+# per site: requests, bytes sent, bytes unpacked, seconds, failed, slowest, waited
+_sites: dict[str, list] = defaultdict(lambda: [0, 0, 0, 0.0, 0, 0.0, 0.0])
+_cache = {"reads": 0, "hits": 0, "writes": 0, "seconds": 0.0}
+_command_started: list[float] = []
+
+# what each stage is, as the report names it, in the order it lists them
+STAGES = {
+    "scan": "reading your code",
+    "versions": "finding versions",
+    "notes": "release notes (fetch and parse)",
+    "deep": "deep: reading both APIs and comparing",
+    "match": "matching your code to the changes",
+}
+
+
+def command_started() -> None:
+    """Mark where the command itself begins (after imports and setup)."""
+    if not _command_started:
+        _command_started.append(time.perf_counter())
+
+
+@contextmanager
+def stage(name: str):
+    t = time.perf_counter()
+    try:
+        yield
+    finally:
+        dt = time.perf_counter() - t
+        with _lock:
+            s = _stages[name]
+            s[0] += dt
+            s[1] += 1
+
+
+def request(url: str, status: int | str, wire: int, body: int, seconds: float, waited: float) -> None:
+    """One HTTP request: bytes as sent (compressed) and unpacked, its time,
+    and how long it waited for a free connection to its site first."""
+    with _lock:
+        site = _sites[urlsplit(url).netloc]
+        site[0] += 1
+        site[1] += wire
+        site[2] += body
+        site[3] += seconds
+        site[4] += not (isinstance(status, int) and status < 400)
+        site[5] = max(site[5], seconds)
+        site[6] += waited
+
+
+def cache_read(seconds: float, hit: bool) -> None:
+    with _lock:
+        _cache["reads"] += 1
+        _cache["hits"] += hit
+        _cache["seconds"] += seconds
+
+
+def cache_write(seconds: float) -> None:
+    with _lock:
+        _cache["writes"] += 1
+        _cache["seconds"] += seconds
+
+
+def _mb(n: float) -> str:
+    return f"{n / 1e6:.1f} MB" if n >= 50_000 else f"{n / 1e3:.0f} KB"
+
+
+def report(total: float | None = None) -> str:
+    """The timings as plain text (ASCII, for any console)."""
+    now = time.perf_counter()
+    begun = _command_started[0] if _command_started else now
+    startup = begun - depshift.STARTED
+    total = (now - depshift.STARTED) if total is None else total
+    with _lock:
+        stages = {k: tuple(v) for k, v in _stages.items()}
+        sites = {k: tuple(v) for k, v in _sites.items()}
+        cache = dict(_cache)
+    lines = [f"Timings: {total:.1f} s in all (pyupcheck {depshift.__version__}, Python "
+             f"{platform.python_version()}, {platform.system() or sys.platform})",
+             f"  starting up (imports)          {startup:6.2f} s"]
+    if stages:
+        lines.append("  work, summed over the dependencies checked in parallel:")
+        for key, label in STAGES.items():
+            if key in stages:
+                seconds, count = stages[key]
+                lines.append(f"    {label:<38} {seconds:6.2f} s  ({int(count)}x)")
+    if sites:
+        n = sum(v[0] for v in sites.values())
+        waited = sum(v[6] for v in sites.values())
+        lines.append(f"  network: {n} requests, {_mb(sum(v[1] for v in sites.values()))} transferred "
+                     f"({_mb(sum(v[2] for v in sites.values()))} unpacked), "
+                     f"{sum(v[3] for v in sites.values()):.1f} s summed"
+                     + (f", {waited:.1f} s waiting for a connection" if waited >= 0.05 else ""))
+        for host, (count, w, _body, secs, failed, slowest, _wait) in sorted(sites.items(), key=lambda kv: -kv[1][3]):
+            extra = f", {failed} failed or not found" if failed else ""
+            lines.append(f"    {host:<34} {count:4} requests  {_mb(w):>8}  {secs:6.1f} s  "
+                         f"(slowest {slowest:.1f} s{extra})")
+    else:
+        lines.append("  network: no requests (everything came from the cache)")
+    lines.append(f"  cache: {cache['reads']} reads ({cache['hits']} found), {cache['writes']} writes, "
+                 f"{cache['seconds']:.2f} s")
+    return "\n".join(lines)
+
+
+def reset() -> None:
+    """Forget what was recorded (tests)."""
+    with _lock:
+        _stages.clear()
+        _sites.clear()
+        _cache.update(reads=0, hits=0, writes=0, seconds=0.0)
+        _command_started.clear()

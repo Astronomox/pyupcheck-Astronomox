@@ -22,6 +22,8 @@ import zlib
 from pathlib import Path
 from typing import Any
 
+from depshift import timings
+
 try:
     import sqlite3
 except ImportError:  # some Python builds (pyenv without libsqlite3) lack it
@@ -77,6 +79,13 @@ def cache_get(key: str, ttl: int = DEFAULT_TTL, since: float | None = None) -> A
     """The cached value; None when there is none, it is older than ``ttl``
     seconds, or it was written before ``since`` (a timestamp after which
     the source is known to have changed, such as a new release)."""
+    t = time.perf_counter()
+    value = _cache_get(key, ttl, since)
+    timings.cache_read(time.perf_counter() - t, value is not None)
+    return value
+
+
+def _cache_get(key: str, ttl: int, since: float | None) -> Any | None:
     if _disabled:
         return None
     if _recorded is not None:
@@ -110,6 +119,14 @@ def cache_get(key: str, ttl: int = DEFAULT_TTL, since: float | None = None) -> A
 
 
 def cache_set(key: str, data: Any):
+    t = time.perf_counter()
+    try:
+        _cache_set(key, data)
+    finally:
+        timings.cache_write(time.perf_counter() - t)
+
+
+def _cache_set(key: str, data: Any):
     if _disabled:
         return
     if _recorded is not None:

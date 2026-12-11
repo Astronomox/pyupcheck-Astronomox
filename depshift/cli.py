@@ -11,7 +11,7 @@ from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn
 from rich.table import Table
 from rich.text import Text
 
-from depshift import __version__
+from depshift import __version__, timings
 from depshift import cache as cache_mod
 from depshift.changelog import (
     get_available_versions,
@@ -85,6 +85,14 @@ FORMATS = click.Choice(["terminal", "json", "md", "html", "sarif", "github"])
 _REPORTED_CONFIG: set[str] = set()
 
 
+def _timings(show: bool) -> None:
+    """Start timing the command; with ``--timings``, print the report to
+    stderr when it ends, however it ends (findings, errors, not found)."""
+    timings.command_started()
+    if show:
+        click.get_current_context().call_on_close(lambda: click.echo(timings.report(), err=True))
+
+
 def _config(directory: str):
     """The project's configuration; problems with it are reported (once, on
     stderr), never silently ignored."""
@@ -150,9 +158,12 @@ def show_banner_cmd(static):
 @click.option("--deep", is_flag=True,
               help="Deep mode: diff the real API of both versions (argument-level, verified findings)")
 @click.option("--verbose", "-v", is_flag=True, help="Also list lines that release notes only mention")
+@click.option("--timings", "show_timings", is_flag=True,
+              help="Then print where the time went (stages, network by site, cache) to stderr")
 def check(package, target_version, directory, github_token, fmt, output, fail_on,
-          min_severity, exclude, no_cache, quiet, since, deep, verbose):
+          min_severity, exclude, no_cache, quiet, since, deep, verbose, show_timings):
     """Check if upgrading PACKAGE to TARGET_VERSION will break your code."""
+    _timings(show_timings)
     directory = os.path.abspath(directory)
     view = View(verbose=verbose, root=directory)
     cfg = _config(directory)
@@ -196,14 +207,17 @@ def check(package, target_version, directory, github_token, fmt, output, fail_on
 @click.option("--jobs", "-j", type=click.IntRange(1, 64), default=8, show_default=True,
               help="Dependencies to check in parallel")
 @click.option("--verbose", "-v", is_flag=True, help="Also list lines that release notes only mention")
+@click.option("--timings", "show_timings", is_flag=True,
+              help="Then print where the time went (stages, network by site, cache) to stderr")
 def check_all(packages, directory, github_token, fmt, output, fail_on, min_severity, exclude, no_cache, quiet, since,
-              deep, jobs, verbose):
+              deep, jobs, verbose, show_timings):
     """Check ALL dependencies found in requirements.txt / pyproject.toml / setup.cfg / setup.py / environment.yml.
 
     Prints one table of every package (what needs attention first), then the
     lines that break or are deprecated, and a summary with the fixes to run.
     Name PACKAGES to check only those: pyupcheck check-all flask numpy
     """
+    _timings(show_timings)
     directory = os.path.abspath(directory)
     view = View(verbose=verbose, root=directory)
     cfg = _config(directory)

@@ -1,4 +1,4 @@
-"""The shared index: dependencies' release notes, fetched once a day for everyone.
+"""The shared index: dependencies' release notes, fetched every six hours for everyone.
 
 Reading one package's release notes takes dozens of requests (GitHub
 releases, changelog files, docs, migration guides), and GitHub allows an
@@ -6,7 +6,9 @@ anonymous user 60 API requests an hour. A scheduled job on pyupcheck's
 repository (.github/workflows/index.yml) reads them for popular packages
 the way a check does and publishes what it fetched as the files of the
 ``index`` pre-release: one file per package, and a manifest giving each
-file's size and SHA-256. It also publishes the API surfaces deep mode
+file's size and SHA-256. Beside each package's notes it publishes the
+package's release list from PyPI (dates and yanked states, a few KB where
+PyPI's own document is megabytes). It also publishes the API surfaces deep mode
 compares (what each version defines, read from its code), one LZMA file per
 package holding the versions whose notes it reads, so a deep check needn't
 download and read those versions itself.
@@ -17,7 +19,9 @@ local cache with the time each was fetched. The check then finds them as if
 it had fetched them itself: the same results, and the same freshness rules
 (notes fetched before a release came out are fetched again). Only
 release-notes entries are taken, and only those of the package's own
-project and repository.
+project and repository. A release list is used only while it is as fresh
+as a check's own copy would be (a day), and only once PyPI's releases feed
+shows it is current; releases it lacks are added from their own documents.
 
 ``PYUPCHECK_INDEX=off`` turns it off (as does --no-cache); set to an
 https address, it reads another index, built with
@@ -70,6 +74,8 @@ _REPO_KEYS: dict[str, type] = {
 _PROJECT_KEYS: dict[str, type] = {"linked-changelog2": str, "pypi2": dict}  # pypi2 for one release only
 _FILE = re.compile(r"[a-z0-9][a-z0-9-]*\.[0-9a-f]{16}\.json\.gz")
 _SURFACE_FILE = re.compile(r"[a-z0-9][a-z0-9-]*\.[0-9a-f]{16}\.surfaces\.json\.xz")
+_PROJECT_FILE = re.compile(r"[a-z0-9][a-z0-9-]*\.[0-9a-f]{16}\.project\.json\.gz")
+_MAX_PROJECT = 4 << 20  # a release list, as JSON
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 _lock = threading.Lock()
@@ -80,6 +86,7 @@ _added = [0, 0]           # packages and entries added this run
 _surface_files: dict[str, bytes | None] = {}  # surface files read this run (compressed)
 _surface_locks: dict[str, threading.Lock] = {}
 _surfaces_taken = [0]     # versions' surfaces taken this run
+_projects_tried: set[str] = set()  # release-list files read, or tried, this run
 
 
 def disable() -> None:
@@ -130,6 +137,56 @@ def surface(package: str, version: str, fmt: str) -> dict | None:
     with _lock:
         _surfaces_taken[0] += 1
     return doc
+
+
+def project(package: str) -> tuple[float, dict] | None:
+    """The index's copy of ``package``'s PyPI release list, slimmed as
+    changelog.slim_project makes it, and when it was fetched: only while it
+    is younger than a check's own copy may be (cache.DEFAULT_TTL). The
+    caller brings it up to date (changelog.get_pypi_info)."""
+    if _off or cache._disabled:
+        return None
+    base = _base()
+    if base is None:
+        return None
+    projects = _current_manifest(base).get("projects")
+    item = projects.get(_normalize(package)) if isinstance(projects, dict) else None
+    if not _valid_item(item, _PROJECT_FILE):
+        return None
+    with _lock:
+        if item[0] in _projects_tried:
+            return None  # read once a run (the cache has it after that)
+        _projects_tried.add(item[0])
+    data = _download(base, item)
+    if data is None:
+        return None
+    try:
+        doc = json.loads(_expand(data, _MAX_PROJECT))
+    except Exception:
+        return None
+    if not (isinstance(doc, dict) and doc.get("schema") == SCHEMA and doc.get("package") == _normalize(package)):
+        return None
+    fetched, info = doc.get("fetched"), doc.get("info")
+    now = time.time()
+    if not (isinstance(fetched, (int, float)) and not isinstance(fetched, bool)
+            and now - cache.DEFAULT_TTL < fetched <= now + 3600):
+        return None  # too old to use (or from a clock far ahead)
+    if not _valid_release_list(info):
+        return None
+    return min(float(fetched), now), info
+
+
+def _valid_release_list(info) -> TypeGuard[dict]:
+    """{"info": {...}, "releases": {version: [] or [{"upload_time": str, "yanked": bool}]}}"""
+    if not (isinstance(info, dict) and isinstance(info.get("info"), dict)
+            and isinstance(info.get("releases"), dict) and isinstance(info["info"].get("version"), str)):
+        return False
+    for files in info["releases"].values():
+        if not (isinstance(files, list) and len(files) <= 1 and all(
+                isinstance(f, dict) and isinstance(f.get("upload_time"), str) and type(f.get("yanked")) is bool
+                for f in files)):
+            return False
+    return True
 
 
 def _download(base: str, item: list) -> bytes | None:
@@ -270,10 +327,10 @@ def _take(base: str, item: list, package: str, scope: str | None) -> int:
     return n
 
 
-def _expand(data: bytes) -> bytes:
-    """Decompress gzip, refusing more than _MAX_EXPANDED bytes."""
+def _expand(data: bytes, limit: int | None = None) -> bytes:
+    """Decompress gzip, refusing more than ``limit`` bytes (_MAX_EXPANDED)."""
     d = zlib.decompressobj(wbits=47)  # gzip or zlib, detected
-    out = d.decompress(data, _MAX_EXPANDED)
+    out = d.decompress(data, _MAX_EXPANDED if limit is None else limit)
     if d.unconsumed_tail or not d.eof:
         raise ValueError("compressed data too large or cut short")
     return out
@@ -373,28 +430,37 @@ def build(names, out: str, previous: str | None = INDEX_URL, minutes: float = 40
     deadline = time.monotonic() + minutes * 60
     old = _read_manifest(previous) if previous else {}
     old_items = old.get("packages") or {}
+    old_projects = {n: i for n, i in (old.get("projects") or {}).items() if _valid_item(i, _PROJECT_FILE)} \
+        if isinstance(old.get("projects"), dict) else {}
     files = os.path.join(out, "files")
     os.makedirs(files, exist_ok=True)
     manifest: dict = {"schema": SCHEMA, "built": round(time.time()), "pyupcheck": __version__,
-                      "licence": LICENCE, "credit": CREDIT, "notice": NOTICE, "packages": {}}
+                      "licence": LICENCE, "credit": CREDIT, "notice": NOTICE, "packages": {}, "projects": {}}
     wanted = {_normalize(n) for n in names if n.strip()}
     # the longest unbuilt first: a build that runs out of time leaves the freshest
     for name in sorted(wanted, key=lambda n: (_built(old_items.get(n)), n)):
-        item = None
+        item = listed = None
         if time.monotonic() < deadline:
             try:
-                item = _build_one(name, files, old_items.get(name), previous, changelog)
+                fetched = time.time()
+                info = changelog.get_pypi_info(name, fresh=True)
+                listed = _write_project(name, files, info, fetched)
+                item = _build_one(name, files, old_items.get(name), previous, changelog, info)
             except Exception as e:
                 log(f"{name}: {type(e).__name__}: {e}")
         if item is None and _valid_item(old_items.get(name)):
             item = old_items[name]  # still published: keep it
         if item is not None:
             manifest["packages"][name] = item
+        listed = listed or old_projects.get(name)  # checks judge its age themselves
+        if listed is not None:
+            manifest["projects"][name] = listed
     manifest["surfaces"] = _build_surfaces(wanted, files, old, previous, surface_minutes, log)
     with open(os.path.join(out, MANIFEST), "wb") as f:
         f.write(_pack(manifest))
     keep = {MANIFEST} | {i[0] for i in manifest["packages"].values()}
     keep |= {i[0] for i in old_items.values() if _valid_item(i)}
+    keep |= {i[0] for i in manifest["projects"].values()} | {i[0] for i in old_projects.values()}
     keep |= {i[0] for i in manifest["surfaces"]["packages"].values()}
     keep |= {i[0] for i in _surface_items(old, any_format=True).values()}
     with open(os.path.join(out, "keep.txt"), "w", encoding="utf-8") as f:
@@ -479,8 +545,17 @@ def _build_package_surfaces(name: str, files: str, old_item, previous: str | Non
     return [file, len(data), digest, round(time.time())]
 
 
-def _build_one(name: str, files: str, old_item, previous: str | None, changelog) -> list | None:
-    info = changelog.get_pypi_info(name, fresh=True)
+def _write_project(name: str, files: str, info: dict, fetched: float) -> list:
+    """The package's release list, as fetched at ``fetched``, as a file."""
+    data = _pack({"schema": SCHEMA, "package": name, "fetched": round(fetched, 3), "info": info})
+    digest = hashlib.sha256(data).hexdigest()
+    file = f"{name}.{digest[:16]}.project.json.gz"
+    with open(os.path.join(files, file), "wb") as f:
+        f.write(data)
+    return [file, len(data), digest, round(time.time())]
+
+
+def _build_one(name: str, files: str, old_item, previous: str | None, changelog, info: dict) -> list | None:
     repo = changelog.extract_github_repo(info)
     scope = f"{repo[0]}/{repo[1]}" if repo else None
     if previous and _valid_item(old_item):

@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime
 
+from depshift import apisurface, timings
 from depshift.analyzer import analyze
 from depshift.apisurface import extract_surface, get_api_changes, get_return_types
 from depshift.cache import DEFAULT_TTL
@@ -291,7 +292,10 @@ def run_check(package: str, target_version: str | None, directory: str,
 
     The result dict is what reports are made from. None means the package
     isn't on PyPI (or PyPI couldn't be reached)."""
-    installed, current_source = baseline_version(package, directory, pinned, spec, locked)
+    if deep:
+        apisurface.look_in(directory)  # copies installed there save downloads
+    with timings.stage("versions"):
+        installed, current_source = baseline_version(package, directory, pinned, spec, locked)
     import_names = import_names_for(package)
     usages = None
 
@@ -299,13 +303,15 @@ def run_check(package: str, target_version: str | None, directory: str,
         # an exact pin says where you are, not where you may go
         range_spec = None if is_exact_pin(spec) else spec
         if installed:
-            usages = scan_directory(directory, import_names, exclude_dirs=cfg.exclude_dirs)
+            with timings.stage("scan"):
+                usages = scan_directory(directory, import_names, exclude_dirs=cfg.exclude_dirs)
         try:
             # notes are read only for packages your code imports: for the
             # rest, the latest version is all there is to know
-            quick = None if usages else quick_latest_version(package, range_spec)
-            target_version = quick or latest_allowed_version(package, range_spec) \
-                or get_current_version(package)
+            with timings.stage("versions"):
+                quick = None if usages else quick_latest_version(package, range_spec)
+                target_version = quick or latest_allowed_version(package, range_spec) \
+                    or get_current_version(package)
         except Exception:
             return None
 
@@ -331,7 +337,8 @@ def run_check(package: str, target_version: str | None, directory: str,
 
     current = installed
     if usages is None:
-        usages = scan_directory(directory, import_names, exclude_dirs=cfg.exclude_dirs)
+        with timings.stage("scan"):
+            usages = scan_directory(directory, import_names, exclude_dirs=cfg.exclude_dirs)
     if not usages:
         return {
             "package": package, "current_version": current,
@@ -342,7 +349,8 @@ def run_check(package: str, target_version: str | None, directory: str,
 
     warnings: list[str] = []
     try:
-        report = collect_changes(package, current, target_version, github_token=github_token)
+        with timings.stage("notes"):
+            report = collect_changes(package, current, target_version, github_token=github_token)
         changes = report.entries
         if report.sources_failed:
             warnings.append("could not read: " + ", ".join(report.sources_failed))
@@ -355,7 +363,8 @@ def run_check(package: str, target_version: str | None, directory: str,
     if since and changes:
         changes = filter_by_since(changes, since, package)
 
-    risks, safe = analyze(usages, changes, import_names)
+    with timings.stage("match"):
+        risks, safe = analyze(usages, changes, import_names)
 
     min_rank = SEVERITY_RANK.get(cfg.min_severity, 2)
     risks = [r for r in risks if SEVERITY_RANK.get(r.severity, 2) <= min_rank]
@@ -365,7 +374,8 @@ def run_check(package: str, target_version: str | None, directory: str,
     confirmed: set[tuple[str, int, str, str]] = set()  # notes findings the API diff bears out, by severity
     if deep:
         try:
-            api_changes = get_api_changes(package, current, target_version)
+            with timings.stage("deep"):
+                api_changes = get_api_changes(package, current, target_version)
         except Exception as e:
             api_changes = None
             warnings.append(f"deep API diff failed ({type(e).__name__})")
@@ -373,11 +383,14 @@ def run_check(package: str, target_version: str | None, directory: str,
             warnings.append("deep API diff unavailable (no Python sources for one of the versions)")
         if api_changes:
             try:
-                returns = get_return_types(package, current, target_version)
+                with timings.stage("deep"):
+                    returns = get_return_types(package, current, target_version)
             except Exception:
                 returns = {}
-            precise = match_precise(usages, api_changes, import_names, returns)
-            risks = _taken_as_written(risks, package, current, target_version)
+            with timings.stage("match"):
+                precise = match_precise(usages, api_changes, import_names, returns)
+            with timings.stage("deep"):
+                risks = _taken_as_written(risks, package, current, target_version)
             # a line the notes already say breaks keeps their finding, which
             # says more, marked verified. One they only call deprecated is
             # shown breaking: the API is gone from the target (scikit-learn's
