@@ -1,6 +1,19 @@
 # Changelog
 
-All notable changes to pyupcheck are documented here.
+All notable changes to pyupcheck are documented here. Times were measured on a cloud machine with a fast connection to PyPI and GitHub unless an entry says otherwise. Byte and request counts don't depend on the machine; times mostly depend on the connection (see 0.28.1).
+
+## [0.28.1] - 2026-12-11
+
+### Fixed
+- **`check-all` no longer crashes on Windows when its output goes to a file or a pipe.** There Python writes in the system's code page (cp1252 on the laptop it was reported from), and the line rich draws above the summary is "─" whatever the encoding: a rule without a title skips rich's own ASCII fallback. So `check-all > report.txt`, `| more` or a Windows CI log got the table and then a `UnicodeEncodeError`, with no totals and exit code 1 however clean the project. The rule is now ASCII where the output can't hold "─", as the symbols already were, and stdout and stderr write "?" for anything else their encoding lacks (a "₦" in a quoted line of code) instead of stopping. The terminal tests wrote to a buffer that replaced what it couldn't encode, which hid this; the summary is now tested on a strict cp1252 stream
+- **SQLAlchemy 2.1's removal of `.c`, `.columns` and `.select()` from SELECT statements no longer lists every `select` in a project.** The note ends "in addition to the ``.select()`` method", and with its dot dropped the method read as `sqlalchemy.select()`, so every import and call of it was listed as a low-confidence mention: 59 lines of one real project, 120 of the 69-dependency project from 0.25.0. A lowercase member written with its dot now belongs to the classes the note names members of (`Select.select`, `TextualSelect.select`), or to nothing when it names none. "which are not instances of `FromClause`" no longer reads as `FromClause` being removed
+- **A note that names a parameter on the way to something else no longer lists every call that passes it.** SQLAlchemy 2.1's notes about `Mapper.exclude_properties` name `mapped_column.default`, so every `mapped_column(..., default=...)` was listed (90 lines of the 69-dependency project). A low-confidence note lists the calls that pass a parameter only when it is about that parameter, as "Deprecated allowing non-integer ``periods``" is
+- **`select(...).c` is reported as breaking for SQLAlchemy 2.1.** A call named for a class makes one, as `create_engine()` makes an `Engine`: `select()` makes a `Select`, so a stated change to `Select.c` reaches `select(User).c`, and `stmt.c` after `stmt = select(User)`. Until now those lines were only among the mistaken `select()` mentions
+
+On the 69-dependency project, `check-all --deep` now lists no lines where it listed 210, all of them the mentions above; it finds nothing breaking or deprecated, as before. The benchmark is unchanged: release notes alone catch 86.9% of breaking lines and `--deep` 100%, with no false alarms, and `migrate` rewrites 8 of 8 cases exactly.
+
+### Documentation
+- **Times say where they were measured.** The times in this changelog and the README come from a cloud machine next to PyPI and GitHub. On a Windows laptop on a home connection, a cold `check-all --deep` of a real 69-dependency project took 174.7 s with 0.27.0, and a repeat run, with everything cached, took 10.0 s with 0.28.0
 
 ## [0.28.0] - 2026-12-10
 

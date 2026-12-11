@@ -13,8 +13,8 @@ def result(pkg, breaking=0, deprecated=0, safe=0, warnings=(), unchecked=False, 
             "warnings": list(warnings), "unchecked": unchecked}
 
 
-def capture(monkeypatch, fn, *args, encoding="utf-8", **kw):
-    buf = io.TextIOWrapper(io.BytesIO(), encoding=encoding, errors="replace")
+def capture(monkeypatch, fn, *args, encoding="utf-8", errors="replace", **kw):
+    buf = io.TextIOWrapper(io.BytesIO(), encoding=encoding, errors=errors)
     con = Console(file=buf, width=100, color_system=None, force_terminal=False)
     monkeypatch.setattr(output, "console", con)
     fn(*args, **kw)
@@ -56,6 +56,46 @@ def test_plain_symbols_where_unicode_cant_print(monkeypatch):
     out = capture(monkeypatch, output.print_result, result("flask", breaking=1, risks=[RISK]), False,
                   encoding="cp1252")
     assert "x 1 BREAKING" in out and "flask 1.0 -> 2.0" in out and "?" not in out.split("BREAKING")[0]
+
+
+def test_summary_prints_where_unicode_cant(monkeypatch):
+    """Windows output redirected to a file or a pipe is cp1252: the summary
+    crashed there (rich draws its plain rule in "─" whatever the encoding),
+    so a clean project exited 1 with no totals. Strict, as the real stream is."""
+    out = capture(monkeypatch, output.print_summary, [result("a", safe=1), result("b", breaking=1, risks=[RISK])],
+                  elapsed=10.0, encoding="cp1252", errors="strict")
+    assert "-" * 40 in out and "1 breaking · 0 deprecated · 1 safe across 2 packages in 10.0s" in out  # (cp1252 has ·)
+
+
+def test_streams_replace_what_their_encoding_lacks(monkeypatch):
+    import sys
+    cp1252 = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+    utf8 = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="strict")
+    monkeypatch.setattr(sys, "stdout", cp1252)
+    monkeypatch.setattr(sys, "stderr", utf8)
+    output.tolerant_streams()
+    assert (cp1252.errors, utf8.errors) == ("replace", "strict")
+    print("price = '₦500'  # → ✓")  # a line of a project's code, as a report quotes it
+    cp1252.flush()
+    assert cp1252.buffer.getvalue() == b"price = '?500'  # ? ?\n"
+
+    class StandIn:  # what an IDE or a test runner may put in sys.stdout
+        encoding = "cp1252"
+    closed = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    closed.close()
+    monkeypatch.setattr(sys, "stdout", StandIn())
+    monkeypatch.setattr(sys, "stderr", closed)
+    output.tolerant_streams()  # both left as they are
+
+
+def test_every_command_runs_on_tolerant_streams(monkeypatch):
+    from click.testing import CliRunner
+
+    from depshift import cli
+    calls = []
+    monkeypatch.setattr(cli, "tolerant_streams", lambda: calls.append(1))
+    assert CliRunner().invoke(cli.main, ["help"]).exit_code == 0
+    assert calls == [1]
 
 
 # ── the check-all table and tidy notes ───────────────────────────────────────

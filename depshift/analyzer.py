@@ -126,6 +126,13 @@ def match_usage_to_change(usage: Usage, change: ChangeEntry,
         # function of that module, flask.json.dumps(encoding=...)
         in_module = owner is not None and owner.islower() and len(chain) > 2 and chain[-2] == owner
         if param in usage.kwargs and owner is not None and (owner == callee or in_module):
+            if sev() == "warning" and not facts.param_change:
+                # a note about something else that names :paramref:`mapped_column.default`
+                # on the way (low confidence): passing default= is no lead to
+                # it, and every mapped_column(default=...) would be listed.
+                # One about the parameter ("Deprecated allowing non-integer
+                # ``periods``") still lists the calls that pass it
+                return None
             if _passes_other_value(usage.code, param, change.description) \
                     or _passes_allowed_type(usage.code, param, change.description):
                 return None  # "Deprecated ``axis=1``", the call passes axis=0
@@ -170,7 +177,7 @@ def match_usage_to_change(usage: Usage, change: ChangeEntry,
         # them all on the import line is noise
         return None
 
-    if _names(usage_api, change_api, package):
+    if _names(usage_api, change_api, package, named_for=sev() != "warning"):
         return Risk(usage=usage, change=change, severity=sev())
 
     # change is a child of something the usage touches. Not through a class:
@@ -310,9 +317,12 @@ _COMMON_NAMES = {
 }
 
 
-def _names(chain: str, change_api: str, package: str) -> bool:
+def _names(chain: str, change_api: str, package: str, named_for: bool = False) -> bool:
     """Does code that uses ``chain`` use the API a note names, or something
-    in it?"""
+    in it? ``named_for``: also take a call named for a class as making it
+    (select() makes a Select), as a note that states a change may; one that
+    only mentions a member (Select.subquery, recommended in passing) would
+    otherwise reach every query."""
     # the API itself, or something in it (the change affects requests.Session,
     # the code uses requests.Session.get)
     if chain == change_api or chain.startswith(f"{change_api}."):
@@ -335,7 +345,12 @@ def _names(chain: str, change_api: str, package: str) -> bool:
         # an object made by a factory named for its class:
         # create_engine("...").execute is Engine.execute
         cls = tail.split(".")[-2]
-        made = ".".join(cls if _makes(p, cls) else p for p in chain.split("."))
+        parts = chain.split(".")
+        # (a call named for the class, select(...).c, makes it too; not the
+        # last name: in stmt.select() that's the member the code uses)
+        made = ".".join(cls if _makes(p, cls) or (named_for and i < len(parts) - 1 and p == cls.lower()
+                                                  and cls[:1].isupper()) else p
+                        for i, p in enumerate(parts))
         if made != chain and (made.endswith(f".{tail}") or f".{tail}." in made):
             return True
     return False

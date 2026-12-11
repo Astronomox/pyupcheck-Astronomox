@@ -656,6 +656,28 @@ def _said_unaffected(line: str, api: str) -> bool:
     return bool(spots) and all(_unaffected(line, p) for p in spots)
 
 
+# "constructs, which are not instances of :class:`.FromClause`": what they
+# aren't, which doesn't change
+_NOT_INSTANCE = re.compile(r"\bnot\s+(?:an?\s+)?(?:instances?|subclass(?:es)?)\s+of\s+(?:the\s+)?(?::\w+:)?$",
+                           re.IGNORECASE)
+
+
+def _said_what_it_isnt(line: str, api: str) -> bool:
+    """Is every mention of ``api`` a "not instances of ``api``"?"""
+    if api == "unknown":
+        return False
+    name = re.escape(_as_written(line, api))
+    spots = [m.start() for m in _rx(rf"`{{1,2}}~?\.?(?:[\w.]*\.)?{name}(?:\(\))?`{{1,2}}").finditer(line)]
+    return bool(spots) and all(_NOT_INSTANCE.search(line[:p]) for p in spots)
+
+
+# "in addition to the ``.select()`` method": a member, written with its dot.
+# Lowercase only: in a role (:class:`.Select`) the dot is Sphinx's "find it",
+# and text converted from reST keeps it on class names (`.Select`)
+_DOT_MEMBER = re.compile(r"(?<![:`\w])`{1,2}\.([a-z_]\w*)(?:\(\))?`{1,2}")
+_PLAIN_NAME = re.compile(r"(?<![:`\w])`{1,2}([a-z_]\w*)(?:\(\))?`{1,2}")
+
+
 _UNAFFECTED = re.compile(r"\b(?:does|do|did|will)\s+not\s+affect\b|\b(?:is|are)\s+not\s+affected\b|\bunaffected\b|"
                          r"\bremains?\s+(?:supported|available|unchanged)\b|\bstill\s+(?:works?|supported|available)\b",
                          re.IGNORECASE)
@@ -1970,6 +1992,18 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
         targets += [a for a in apis if a not in targets and a not in lead_apis and _gone(line, a)]
     # "This does not affect the *cmp* argument to `attr.s`": attr.s stays
     targets = [a for a in targets if not _said_unaffected(line, a)] or targets
+    targets = [a for a in targets if not _said_what_it_isnt(line, a)] or ["unknown"]
+    # "The ``.c`` and ``.columns`` attributes on the :class:`.Select` and
+    # :class:`.TextualSelect` constructs ... have been removed, in addition to
+    # the ``.select()`` method": Select.select and TextualSelect.select, never
+    # the module's own select() that every query calls. A dotted member of
+    # nothing the note names belongs to no API code can be matched to
+    members_only = set(_DOT_MEMBER.findall(line)) - set(_PLAIN_NAME.findall(line))
+    if members_only.intersection(targets):
+        classes = [h.rstrip("()") for _, holders, named, _, _ in phrases if named
+                   for h in holders if h[:1].isupper() or "." in h]
+        targets = [t for a in targets
+                   for t in ([f"{c}.{a}" for c in classes] if a in members_only else [a])] or ["unknown"]
     if kind == "removed" and _FUTURE_REMOVAL.search(line) and re.search(r"\bdeprecat", line, re.IGNORECASE):
         # "Deprecates X in 1.0 and it will be removed in 1.2": a notice of a
         # removal to come, not a removal in this release

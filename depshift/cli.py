@@ -39,6 +39,7 @@ from depshift.output import (
     print_watch_event,
     styled_table,
     sym,
+    tolerant_streams,
 )
 from depshift.project import (
     check_change,
@@ -107,6 +108,7 @@ class _Ordered(click.Group):
 @click.pass_context
 def main(ctx):
     """pyupcheck - Check if upgrading a Python dependency will break your code."""
+    tolerant_streams()
     if ctx.invoked_subcommand is not None and ctx.invoked_subcommand not in ("banner", "help"):
         # Only greet humans: never in CI, pipes, or machine-readable output.
         argv = sys.argv[1:]
