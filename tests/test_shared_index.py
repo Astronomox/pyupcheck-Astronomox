@@ -327,7 +327,14 @@ def test_build_writes_one_verified_file_per_package(builder, index):
     assert [k for k, _w, _v in doc["entries"]] == ["gh-changelog4:o/r"]
     assert json.loads(gzip.decompress((out / si.MANIFEST).read_bytes()))["credit"] == "Oriola Abdullahi Adeola"
     surfaces = manifest["surfaces"]["packages"]["x"][0]
-    assert (out / "keep.txt").read_text().split() == sorted([si.MANIFEST, file, surfaces])
+    listed, size, digest, _built = manifest["projects"]["x"]
+    data = (out / "files" / listed).read_bytes()
+    assert len(data) == size and hashlib.sha256(data).hexdigest() == digest
+    doc = json.loads(gzip.decompress(data))
+    assert doc["package"] == "x" and doc["info"]["releases"] == info_with("1.0.0", "2.0.0")["releases"]
+    assert abs(doc["fetched"] - time.time()) < 60
+    assert list(manifest["projects"]) == ["x"]
+    assert (out / "keep.txt").read_text().split() == sorted([si.MANIFEST, file, surfaces, listed])
     # the same entries make the same file: nothing to upload again
     again = si.build(["x"], str(out / "again"), previous=None, log=lambda m: None)
     assert again["packages"]["x"][0] == file
@@ -347,6 +354,21 @@ def test_build_starts_from_the_previous_index_and_keeps_what_it_cannot_read(buil
     assert old in keep and "x.0123456789abcdef.json.gz" in keep  # last build's, for older manifests
     assert manifest["packages"]["x"][0] != "x.0123456789abcdef.json.gz"
     assert os.path.exists(out / "files" / manifest["packages"]["x"][0])
+
+
+def test_a_package_that_cant_be_read_keeps_its_last_release_list(builder, index):
+    out, _checks = builder
+    served, _ = index
+    publish(served, "gone", [["linked-changelog2:gone", time.time(), "x"]])
+    previous = json.loads(gzip.decompress(served[BASE + si.MANIFEST].content))
+    previous["projects"] = {"gone": ["gone.0123456789abcdef.project.json.gz", 10, "a" * 64, 5],
+                            "bad": ["../x.project.json.gz", 10, "a" * 64, 5]}
+    served[BASE + si.MANIFEST] = Resp(200, packed(previous))
+    manifest = si.build(["x", "gone", "bad"], str(out), log=lambda m: None)
+    assert manifest["projects"]["gone"][0] == "gone.0123456789abcdef.project.json.gz"
+    assert "bad" not in manifest["projects"]
+    keep = (out / "keep.txt").read_text().split()
+    assert "gone.0123456789abcdef.project.json.gz" in keep and manifest["projects"]["x"][0] in keep
 
 
 def test_a_link_that_refuses_the_builder_is_not_published_as_no_changelog(builder, monkeypatch):
@@ -521,3 +543,125 @@ def test_the_summary_says_how_many_surfaces_came_from_the_index(monkeypatch, cap
     monkeypatch.setattr(si, "_surfaces_taken", [3])
     output.print_summary([{"package": "x", "breaking_count": 0, "deprecated_count": 0}])
     assert "release notes of 2 packages and 3 API surfaces downloaded from the shared index" in capsys.readouterr().out
+
+
+# ── release lists ─────────────────────────────────────────────────────────────
+
+def publish_project(served, package, info, fetched, base=BASE, digest=None):
+    data = packed({"schema": 1, "package": package, "fetched": fetched, "info": info})
+    real = hashlib.sha256(data).hexdigest()
+    file = f"{package}.{real[:16]}.project.json.gz"
+    served[base + file] = Resp(200, data)
+    have = served.get(base + si.MANIFEST)
+    manifest = json.loads(gzip.decompress(have.content)) if have else {"schema": 1, "packages": {}}
+    manifest.setdefault("projects", {})[package] = [file, len(data), digest or real, 1]
+    served[base + si.MANIFEST] = Resp(200, packed(manifest))
+    return file
+
+
+def _listing(*versions, latest=None, yanked=()):
+    return {"info": {"name": "x", "version": latest or versions[-1],
+                     "project_urls": {"Source": "https://github.com/o/r"}},
+            "releases": {v: [{"upload_time": f"2026-0{i % 9 + 1}-01T00:00:00", "yanked": v in yanked}]
+                         for i, v in enumerate(versions)}}
+
+
+@pytest.fixture
+def pypi(monkeypatch):
+    """PyPI faked for get_pypi_info: the full document (counted), the
+    releases feed, and each release's own document."""
+    full: list[str] = []
+    feed: dict[str, list | None] = {}
+    one: dict[tuple, list] = {}
+
+    def fetch(package):
+        full.append(package)
+        return {"info": {"name": package, "version": "9.0"}, "releases": {"9.0": [
+            {"upload_time": "2026-01-01T00:00:00", "yanked": False}]}}
+    monkeypatch.setattr(cl, "fetch_project_json", fetch)
+    monkeypatch.setattr(cl, "recent_versions", lambda package: feed.get(package))
+
+    def version_info(package, version, ttl=None):
+        if (package, version) not in one:
+            raise OSError("not found")
+        return {"info": {}, "urls": one[(package, version)]}
+    monkeypatch.setattr(cl, "get_pypi_version_info", version_info)
+    return full, feed, one
+
+
+def test_a_current_release_list_from_the_index_saves_pypis_document(index, pypi):
+    served, calls = index
+    full, feed, _one = pypi
+    then = time.time() - 3600
+    publish_project(served, "x", _listing("1.0.0", "2.0.0"), then)
+    feed["x"] = ["2.0.0", "1.0.0"]
+    info = cl.get_pypi_info("x")
+    assert full == [] and info == _listing("1.0.0", "2.0.0")
+    # kept as fetched when the index fetched it: no longer than a check's own copy
+    assert cache.cache_get("pypi2:x", 3600 + 60) == info and cache.cache_get("pypi2:x", 3600 - 60) is None
+    assert cl.get_pypi_info("x") == info and len(calls) == 2  # the manifest and the file, once
+
+
+def test_releases_since_the_index_read_the_list_are_added(index, pypi):
+    served, _calls = index
+    full, feed, one = pypi
+    publish_project(served, "x", _listing("1.0.0", "2.0.0"), time.time() - 3600)
+    feed["x"] = ["3.0.0rc1", "2.1.0", "2.0.1", "2.0.0", "1.0.0"]
+    one[("x", "2.0.1")] = [{"upload_time": "2026-11-02T10:00:00", "yanked": False},
+                           {"upload_time": "2026-11-01T10:00:00", "yanked": False}]
+    one[("x", "2.1.0")] = [{"upload_time": "2026-12-01T10:00:00", "yanked": True}]
+    one[("x", "3.0.0rc1")] = [{"upload_time": "2026-12-05T10:00:00", "yanked": False}]
+    info = cl.get_pypi_info("x")
+    assert full == []
+    assert info["releases"]["2.0.1"] == [{"upload_time": "2026-11-01T10:00:00", "yanked": False}]
+    assert info["releases"]["2.1.0"] == [{"upload_time": "2026-12-01T10:00:00", "yanked": True}]
+    assert "3.0.0rc1" in info["releases"]
+    assert info["info"]["version"] == "2.0.1"  # not the yanked one, nor the pre-release
+    assert cl.release_time(info, "2.0.1") is not None
+
+
+@pytest.mark.parametrize("case", ["far behind", "feed unreadable", "a release unreadable", "too old",
+                                  "tampered", "malformed", "another package's", "index off"])
+def test_pypis_document_is_read_when_the_index_cant_be_trusted_to_be_current(case, index, pypi, monkeypatch):
+    served, _calls = index
+    full, feed, one = pypi
+    listing = _listing("1.0.0", "2.0.0")
+    fetched = time.time() - 3600
+    feed["x"] = ["2.0.0", "1.0.0"]
+    if case == "far behind":
+        feed["x"] = [f"2.0.{i}" for i in range(1, 7)] + feed["x"]
+        one.update({("x", f"2.0.{i}"): [{"upload_time": "2026-12-01T00:00:00", "yanked": False}]
+                    for i in range(1, 7)})
+    elif case == "feed unreadable":
+        feed["x"] = None
+    elif case == "a release unreadable":
+        feed["x"] = ["2.0.1", *feed["x"]]
+    elif case == "too old":
+        fetched = time.time() - cache.DEFAULT_TTL - 60
+    elif case == "malformed":
+        listing["releases"]["1.0.0"] = [{"upload_time": 5, "yanked": False}]
+    elif case == "index off":
+        monkeypatch.setenv("PYUPCHECK_INDEX", "off")
+    if case == "another package's":
+        data = packed({"schema": 1, "package": "y", "fetched": fetched, "info": listing})
+        digest = hashlib.sha256(data).hexdigest()
+        served[BASE + "x.0123456789abcdef.project.json.gz"] = Resp(200, data)
+        served[BASE + si.MANIFEST] = Resp(200, packed({"schema": 1, "packages": {}, "projects": {
+            "x": ["x.0123456789abcdef.project.json.gz", len(data), digest, 1]}}))
+    else:
+        publish_project(served, "x", listing, fetched, digest="b" * 64 if case == "tampered" else None)
+    assert cl.get_pypi_info("x")["info"]["version"] == "9.0" and full == ["x"]
+
+
+def test_asking_pypi_afresh_never_reads_the_index(index, pypi):
+    served, calls = index
+    full, feed, _one = pypi
+    publish_project(served, "x", _listing("1.0.0", "2.0.0"), time.time() - 60)
+    feed["x"] = ["2.0.0", "1.0.0"]
+    assert cl.get_pypi_info("x", fresh=True)["info"]["version"] == "9.0" and full == ["x"] and calls == []
+
+
+def test_older_pyupchecks_never_take_a_release_list():
+    """0.27 and 0.28 read only "packages" and "surfaces" from the manifest,
+    and refuse a project-wide pypi2 entry in a notes file."""
+    assert not si._allowed("pypi2:x", _listing("1.0.0"), "x", "o/r")

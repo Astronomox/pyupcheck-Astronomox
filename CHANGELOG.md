@@ -2,6 +2,17 @@
 
 All notable changes to pyupcheck are documented here. Times were measured on a cloud machine with a fast connection to PyPI and GitHub unless an entry says otherwise. Byte and request counts don't depend on the machine; times mostly depend on the connection (see 0.28.1).
 
+## [0.29.0] - 2026-12-11
+
+### Added
+- **`--timings` on `check` and `check-all`.** After the report, it prints to stderr where the time went: starting up, each stage of the check (reading your code, finding versions, release notes, deep mode, matching), summed over the dependencies checked in parallel, the network by site (requests, bytes transferred and unpacked, time, the slowest request, failures, time spent waiting for a connection), and the local cache. A JSON report on stdout stays as it is, and the report is printed however the run ends.
+
+### Changed
+- **A cold run downloads much less.** Measured on a FastAPI project with 69 pinned dependencies (`check-all --deep`, empty cache, on a cloud machine), 0.28.2 transferred 6.9 MB (17.4 MB unpacked). 0.29.0 transfers 3.1 MB (5.2 MB unpacked) with the project's packages installed in its `.venv`, and 5.0 MB (7.2 MB unpacked) without them. The findings are the same, and the run makes 189 requests instead of 179. The index's release lists were built locally for this, the way its next build makes them. On that machine, which has a fast connection, the run took 8.3 s instead of 9.1 s: the bytes matter most on slower connections. Two changes do it:
+  - **The shared index carries each package's release list from PyPI**: each release's date and whether it was yanked, 0.7 to 4 KB for each of that project's packages. PyPI's full document, which pyupcheck read before, is up to megabytes (SQLAlchemy's is 6.2 MB, 1 MB compressed). A check uses the index's list only for a day after the index read it, as long as its own copy would last, and only once PyPI's releases feed shows it is current. Any newer release, up to five, is added from PyPI; further behind, PyPI's document is read as before. Older pyupchecks ignore the new files.
+  - **`--deep` reads the version your project runs from its environment** instead of downloading it: the project's `.venv`, `venv` or `env`, the active environment (`$VIRTUAL_ENV`, `$CONDA_PREFIX`), or the Python running pyupcheck. It fetches only the end of the wheel (64 KB, listing each file's size and CRC-32) and uses the installed copy only if every file the download would give matches. So the result is the same as a download, and an edited or differently built copy is downloaded as before. On that project, SQLAlchemy 2.0.52 and FastAPI 0.141.1 gave identical API surfaces either way, though the installed SQLAlchemy was the Linux build and the download the pure-Python wheel.
+- **The shared index is built every six hours** instead of daily, so release lists stay fresh and new versions' API surfaces arrive sooner.
+
 ## [0.28.2] - 2026-12-11
 
 ### Fixed

@@ -8,11 +8,17 @@ what was removed, what changed signature, what parameters disappeared.
 
 import ast
 import io
+import os
 import re
+import struct
+import sys
 import tarfile
+import threading
 import warnings
 import zipfile
+import zlib
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TypeGuard
 
 from depshift import deprecations
@@ -291,6 +297,188 @@ def _read_wheel(data: bytes) -> list[tuple[str, bytes]]:
         return _zip_members(data, _wheel_rel_path)
     except Exception:
         return []
+
+
+# ── an installed copy instead of a download ───────────────────────────────────
+# The project's own environment usually has the version it runs installed:
+# one end of every upgrade. Its files are the wheel's files, so instead of
+# downloading the wheel, its table of contents (the end of the zip, a few KB
+# by ranged request) is read, and each source file is taken from the
+# installed copy if its size and CRC-32 are the wheel's. If any isn't
+# (edited, built differently, missing), the wheel is downloaded as before:
+# the surface is always the wheel's own.
+
+_TAIL = 64 * 1024        # bytes read from the end of a wheel: its table of contents, usually all of it
+_MAX_TOC = 16 << 20      # a table of contents larger than this: download the wheel
+_ENVIRONMENTS = (".venv", "venv", "env", ".env")
+_sites_lock = threading.Lock()
+_projects: list[str] = []          # project folders whose environments are read
+_site_dirs: list[Path] | None = None
+_this_python = True                # also read the running Python's own site-packages
+
+
+def look_in(directory: str) -> None:
+    """Also take installed copies from the virtual environments of the
+    project in ``directory`` (.venv, venv, env)."""
+    global _site_dirs
+    with _sites_lock:
+        if directory not in _projects:
+            _projects.append(directory)
+            _site_dirs = None
+
+
+def _sites() -> list[Path]:
+    """The site-packages folders to look in: the project's environments,
+    the active one ($VIRTUAL_ENV, $CONDA_PREFIX), and this Python's own."""
+    global _site_dirs
+    with _sites_lock:
+        if _site_dirs is None:
+            roots = [Path(d) / name for d in _projects for name in _ENVIRONMENTS]
+            roots += [Path(os.environ[v]) for v in ("VIRTUAL_ENV", "CONDA_PREFIX") if os.environ.get(v)]
+            found: list[Path] = []
+            for root in roots:
+                if (root / "pyvenv.cfg").is_file() or (root / "conda-meta").is_dir():
+                    found += [root / "Lib" / "site-packages", *sorted(root.glob("lib/python3*/site-packages"))]
+            if _this_python:
+                found += [Path(p) for p in sys.path if p.endswith(("site-packages", "dist-packages"))]
+            out: list[Path] = []
+            for path in found:
+                try:
+                    real = path.resolve()
+                except OSError:
+                    continue
+                if real not in out and real.is_dir():
+                    out.append(real)
+            _site_dirs = out
+        return list(_site_dirs)
+
+
+def _installed(package: str, version: str) -> Path | None:
+    """The site-packages folder that has ``package`` installed at exactly
+    ``version``, if one does."""
+    from packaging.utils import canonicalize_name
+    from packaging.version import InvalidVersion, Version
+    try:
+        want, wanted = canonicalize_name(package), Version(version)
+    except InvalidVersion:
+        return None
+    for site in _sites():
+        try:
+            infos = [p.name for p in site.iterdir() if p.name.endswith(".dist-info")]
+        except OSError:
+            continue
+        for info in infos:
+            name, sep, ver = info[:-len(".dist-info")].rpartition("-")
+            try:
+                if sep and canonicalize_name(name) == want and Version(ver) == wanted:
+                    return site
+            except InvalidVersion:
+                continue
+    return None
+
+
+def _content_range_total(value: str | None) -> int | None:
+    m = re.fullmatch(r"bytes \d+-\d+/(\d+)", (value or "").strip())
+    return int(m.group(1)) if m else None
+
+
+def _wheel_contents(url: str) -> list[tuple[str, int, int]] | bytes | None:
+    """The wheel's members as (name, size, CRC-32), in the order of its
+    table of contents, read from the end of the file; the whole wheel
+    when the server sends all of it; None when it can't be read that way
+    (split or ZIP64 archives, a server without ranges)."""
+    try:
+        resp = http_get(url, max_bytes=MAX_DOWNLOAD_BYTES, timeout=60, follow_redirects=True,
+                        headers={"Range": f"bytes=-{_TAIL}"})
+        if resp.status_code == 200:
+            return resp.content  # it sent the whole file
+        total = _content_range_total(resp.headers.get("content-range"))
+        tail = resp.content
+        if resp.status_code != 206 or total is None or len(tail) > total:
+            return None
+        end = tail.rfind(b"PK\x05\x06")
+        if end < 0 or len(tail) - end < 22:
+            return None
+        _sig, disk, cd_disk, n_disk, count, cd_size, cd_offset, comment = struct.unpack_from("<4s4H2LH", tail, end)
+        tail_start = total - len(tail)
+        if (disk or cd_disk or n_disk != count or count == 0xFFFF or 0xFFFFFFFF in (cd_size, cd_offset)
+                or end + 22 + comment != len(tail) or cd_offset + cd_size != tail_start + end or cd_size > _MAX_TOC):
+            return None  # not one plain archive, or not where its end record says
+        if cd_offset >= tail_start:
+            toc = tail[cd_offset - tail_start:end]
+        else:
+            resp = http_get(url, max_bytes=cd_size, timeout=60, follow_redirects=True,
+                            headers={"Range": f"bytes={cd_offset}-{cd_offset + cd_size - 1}"})
+            toc = resp.content
+            if resp.status_code != 206 or len(toc) != cd_size:
+                return None
+    except Exception:
+        return None
+    return _table_of_contents(toc, count)
+
+
+def _table_of_contents(toc: bytes, count: int) -> list[tuple[str, int, int]] | None:
+    """A zip's central directory as zipfile reads it: (name, size, CRC-32)."""
+    out = []
+    pos = 0
+    for _ in range(count):
+        if toc[pos:pos + 4] != b"PK\x01\x02" or pos + 46 > len(toc):
+            return None
+        fields = struct.unpack_from("<4s6H3L5HLL", toc, pos)
+        flags, crc, csize, size, n_name, n_extra, n_comment, offset = (
+            fields[3], fields[7], fields[8], fields[9], fields[10], fields[11], fields[12], fields[16])
+        if 0xFFFFFFFF in (csize, size, offset):
+            return None  # ZIP64: download the wheel
+        raw = toc[pos + 46:pos + 46 + n_name]
+        name = raw.decode("utf-8" if flags & 0x800 else "cp437", errors="replace")
+        name = name.split("\x00", 1)[0]
+        if os.sep != "/":
+            name = name.replace(os.sep, "/")
+        out.append((name, size, crc))
+        pos += 46 + n_name + n_extra + n_comment
+    return out
+
+
+def _installed_members(site: Path, contents: list[tuple[str, int, int]]) -> list[tuple[str, bytes]] | None:
+    """What _zip_members reads from the wheel, each source file read from
+    the copy installed in ``site``; None if any differs from the wheel's."""
+    out = []
+    budget = _Budget()
+    for name, size, crc in contents[:MAX_MEMBERS]:
+        rel = _wheel_rel_path(name)
+        if not _wanted(rel) or name.endswith("/"):
+            continue
+        if rel.endswith(_EXT_SUFFIXES):
+            out.append((rel, b""))  # only its name matters, and the wheel's names it
+            continue
+        if not budget.take(size):
+            continue
+        try:
+            path = (site / rel).resolve()
+            if not path.is_relative_to(site):
+                return None
+            with open(path, "rb") as f:
+                raw = f.read(MAX_MEMBER_BYTES + 1)
+        except (OSError, ValueError):
+            return None
+        if len(raw) != size or zlib.crc32(raw) != crc:
+            return None
+        out.append((rel, raw))
+    return out
+
+
+def _from_installed(package: str, version: str, url: str) -> list[tuple[str, bytes]] | None:
+    """The wheel's members, from an installed copy of this exact version
+    when there is one and it is the wheel's (None otherwise)."""
+    site = _installed(package, version)
+    if site is None:
+        return None
+    contents = _wheel_contents(url)
+    if contents is None:
+        return None
+    if isinstance(contents, bytes):
+        return _read_wheel(contents)
+    return _installed_members(site, contents)
 
 
 def _read_sdist(data: bytes) -> list[tuple[str, bytes]]:
@@ -743,7 +931,8 @@ SURFACE_FORMAT = "surface12"  # the cache's (and the shared index's) format; a n
 
 def extract_surface(package: str, version: str, _follow: bool = True) -> APISurface | None:
     """Download a version and extract its public API surface (cached). The
-    shared index's copy, if it has one, saves the download."""
+    shared index's copy, if it has one, saves the download, as does a copy
+    of that version installed in the project's environment (see look_in)."""
     key = f"{SURFACE_FORMAT}:{package}:{version}"
     cached = cache_get(key, IMMUTABLE_TTL)
     if cached is not None:
@@ -758,11 +947,12 @@ def extract_surface(package: str, version: str, _follow: bool = True) -> APISurf
     if not dist:
         return None
     url, kind = dist
-    data = _download(url)
-    if not data:
-        return None
-
-    members = _read_wheel(data) if kind == "wheel" else _read_sdist(data)
+    members = _from_installed(package, version, url) if kind == "wheel" else None
+    if members is None:
+        data = _download(url)
+        if not data:
+            return None
+        members = _read_wheel(data) if kind == "wheel" else _read_sdist(data)
     sources, extensions = _collect(members)
     if not sources and not extensions:
         # a meta-package (fastmcp -> fastmcp-slim==4.2.5): its API is that of

@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime
 
-from depshift import timings
+from depshift import apisurface, timings
 from depshift.analyzer import analyze
 from depshift.apisurface import extract_surface, get_api_changes, get_return_types
 from depshift.cache import DEFAULT_TTL
@@ -292,6 +292,8 @@ def run_check(package: str, target_version: str | None, directory: str,
 
     The result dict is what reports are made from. None means the package
     isn't on PyPI (or PyPI couldn't be reached)."""
+    if deep:
+        apisurface.look_in(directory)  # copies installed there save downloads
     with timings.stage("versions"):
         installed, current_source = baseline_version(package, directory, pinned, spec, locked)
     import_names = import_names_for(package)

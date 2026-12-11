@@ -93,6 +93,7 @@ pyupcheck check-all
 pyupcheck check-all --deep          # fact-based API diff for every dependency
 pyupcheck check-all flask numpy     # only the packages you name
 pyupcheck check-all -j 16           # check 16 dependencies in parallel (default 8)
+pyupcheck check-all --timings      # then where the time went: each stage, the network by site, the cache
 pyupcheck check-all --format html -o report.html
 ```
 
@@ -244,7 +245,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: Astronomox/pyupcheck-Astronomox@v0.28.1
+      - uses: Astronomox/pyupcheck-Astronomox@v0.28.2
         # with:
         #   fail-on: breaking   # make the check fail on breaking usages
         #   deep: "false"       # changelog only (faster)
@@ -338,13 +339,15 @@ Functions that moved but are still importable from the same place (re-exports, `
 
 These findings are marked `verified` in the output because they come from the real code, not changelog prose. Deep mode is slower (it downloads and parses packages) but far more accurate.
 
+The version your project runs is usually installed already. When it is, in the project's `.venv`, `venv` or `env`, the active environment, or the Python running pyupcheck, deep mode reads that copy instead of downloading it. It fetches only the end of the wheel, a few KB listing each file's size and CRC-32, and uses the installed copy only if every file matches. So the result is the same as a download, and an edited or differently built copy is downloaded as before.
+
 It also works where there's no code to diff directly. Type stub packages (`types-requests`, `pandas-stubs`) are diffed as the module they type. Meta-packages that only pin another package (for example `typer-slim`) use that package's API. Bundled test suites are skipped, so they don't count as API.
 
 ## Shared index
 
-Reading one package's release notes takes dozens of requests: GitHub releases, changelog files, docs release notes, migration guides. Without a token, GitHub allows 60 API requests an hour. So once a day, [a workflow on this repository](.github/workflows/index.yml) reads them for 100 popular packages ([shared-index/packages.txt](shared-index/packages.txt)) exactly the way a check does. It publishes what it fetched as the files of the [`index` pre-release](https://github.com/Astronomox/pyupcheck-Astronomox/releases/tag/index), one per package.
+Reading one package's release notes takes dozens of requests: GitHub releases, changelog files, docs release notes, migration guides. Without a token, GitHub allows 60 API requests an hour. So every six hours, [a workflow on this repository](.github/workflows/index.yml) reads them for 100 popular packages ([shared-index/packages.txt](shared-index/packages.txt)) exactly the way a check does. It publishes what it fetched as the files of the [`index` pre-release](https://github.com/Astronomox/pyupcheck-Astronomox/releases/tag/index), one per package.
 
-A check downloads the file of each dependency the index has, verifies it against the SHA-256 in the index's manifest, and adds its entries to your cache. Each entry is dated to when it was fetched. From there everything works as before. The results are the same, and so are the freshness rules: notes fetched before a newer release came out are fetched again, live. pyupcheck only takes entries for the package's own project and repository, and asks PyPI for its version lists itself.
+A check downloads the file of each dependency the index has, verifies it against the SHA-256 in the index's manifest, and adds its entries to your cache. Each entry is dated to when it was fetched. From there everything works as before. The results are the same, and so are the freshness rules: notes fetched before a newer release came out are fetched again, live. pyupcheck only takes entries for the package's own project and repository. The index also has each package's release list from PyPI (each release's date and whether it was yanked: a few KB, where PyPI's full document for SQLAlchemy is 6.2 MB). A check uses it only for a day after the index read it, as long as its own copy would last, and only after PyPI's releases feed shows it is current. Any release it lacks is added from PyPI.
 
 For `--deep`, the index also carries API surfaces: what each package's code defines, as `--deep` reads it, at both ends of the upgrades whose notes it reads (the latest release, the first of its series, and the last of each of the six series before it). A package's surfaces are one LZMA-compressed file. SQLAlchemy's 8 versions take 298 KB, where reading one version's code means downloading 2.1 MB; numpy's take 141 KB, where one version is 15.7 MB. When `--deep` needs one of those versions, it downloads the package's file once, verifies it against the manifest the same way, and takes a surface only if it has exactly the shape pyupcheck's own reading makes. Other versions are downloaded and read as before. The file holds every version the index has, so downloading it doesn't say which one you use.
 
@@ -367,7 +370,7 @@ The index's selection and arrangement are licensed [CC BY 4.0](https://creativec
 - Dynamic import detection (`importlib.import_module`, `__import__`) and written-out `getattr(np, "float_")`, which `migrate` rewrites too
 - Changelog sources: GitHub releases (and their Atom feed when the API is rate limited), changelog files in any common name and folder, the changelog link on the PyPI page, per-version release notes in project docs, migration guides, and PyPI descriptions. It understands Keep a Changelog, towncrier, reST and Markdown tables, nested lists, and removals scheduled for a later version ("will be removed in 2.0")
 - Polite with the network: at most 8 requests to a host at a time, a single retry after HTTP 429, and one listing call per repository when a GitHub token is set
-- [Shared index](#shared-index): the release notes of 100 popular packages, fetched once a day for everyone, downloaded as one verified file per package, and the API surfaces `--deep` compares
+- [Shared index](#shared-index): the release notes of 100 popular packages, fetched every six hours for everyone, downloaded as one verified file per package, and the API surfaces `--deep` compares
 - Works for any PyPI package: resolves import names (`pyyaml` -> `yaml`), namespace packages, C extensions, `src/` layouts
 - Parses requirements*.txt, pyproject.toml, Pipfile, setup.cfg, setup.py, environment.yml
 - Response cache in one compressed SQLite database, each kind of data kept as long as it stays true: PyPI's version lists 24 hours, release notes 7 days or until a newer release, where a project keeps its notes 30 days, what a published release contains 90 days. It stays under 300 MB, dropping what was used least recently (`--no-cache` to bypass, `cache-clear` to wipe)
@@ -485,6 +488,7 @@ What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)). Times 
 
 | Version | Date | Highlights |
 |---|---|---|
+| 0.29.0 | 2026-12-11 | `--timings` shows where a run's time goes. The shared index carries each package's release list from PyPI, and `--deep` reads the version your project runs from its environment (only if every file matches the wheel), so a cold `check-all --deep` of 69 dependencies transfers 3.1 MB instead of 6.9 MB, or 5.0 MB without the project's packages installed, with the same findings. The index is built every six hours |
 | 0.28.2 | 2026-12-11 | A line is counted and listed once per note (`select(Item).c.name` matched twice, so two such lines showed 4 breaking); notes about some calls no longer flag every call: on the Python Data Science Handbook's notebooks, 4 deprecated instead of 151 (`np.linspace`, `scipy.special`, `skimage.transform`, `cdist`) |
 | 0.28.1 | 2026-12-11 | `check-all` no longer crashes on Windows when its output goes to a file or a pipe (it exited 1 with no totals); SQLAlchemy 2.1's notes no longer list every `select` and `mapped_column(default=...)` of a project (210 lines of the 69-dependency project, now none), and `select(...).c` is reported as breaking; times say where they were measured |
 | 0.28.0 | 2026-12-10 | `--deep` reads what a package's own code says is deprecated (pydantic 1.10 to 2.14: 18 APIs); the shared index carries the API surfaces `--deep` compares, so a cold `check-all --deep` of 69 dependencies transfers 6.7 MB instead of 11.9 MB, in 10.9 s instead of 13.6 s; with the index, release notes alone catch 86.9% of breaking lines again, and `migrate` gets 8 of 8 |
@@ -520,7 +524,7 @@ What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)). Times 
 | 0.7.0 | 2026-11-20 | `migrate`: verified, mechanical rewrites |
 | 0.6.0 | 2026-11-20 | Accuracy overhaul, accuracy benchmark, lockfiles, object tracking, parallel `check-all`, Trusted Publishing |
 
-Where it stands now: deep mode catches 100% of breaking lines on 56 real upgrades with no false alarms; release notes alone catch 86.9%, also with no false alarms; on a real Flask app it reports 17 breaking lines and 2 deprecated ones, all confirmed; with `--deep` on the Python Data Science Handbook's notebooks (pandas 0.18 → 3.1, scikit-learn 0.17 → 1.10 and five more) it reports 126 breaking lines and 4 deprecated ones, each checked (0.23.3 gave 817 and 600 findings); `check-all` reads saleor's 4,390 files against all 103 of its dependencies in about a minute; `migrate` gets 8 of 8 rewrite cases exactly right; 96.7% of the top 1,000 PyPI packages can be deep-checked. There are 1,159 tests on Python 3.10 to 3.14, at 92.0% coverage of lines and branches.
+Where it stands now: deep mode catches 100% of breaking lines on 56 real upgrades with no false alarms; release notes alone catch 86.9%, also with no false alarms; on a real Flask app it reports 17 breaking lines and 2 deprecated ones, all confirmed; with `--deep` on the Python Data Science Handbook's notebooks (pandas 0.18 → 3.1, scikit-learn 0.17 → 1.10 and five more) it reports 126 breaking lines and 4 deprecated ones, each checked (0.23.3 gave 817 and 600 findings); `check-all` reads saleor's 4,390 files against all 103 of its dependencies in about a minute; `migrate` gets 8 of 8 rewrite cases exactly right; 96.7% of the top 1,000 PyPI packages can be deep-checked. There are 1,189 tests on Python 3.10 to 3.14, at 92.1% coverage of lines and branches.
 
 ## Roadmap
 
