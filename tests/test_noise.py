@@ -132,3 +132,43 @@ def test_a_call_named_for_a_class_makes_one():
                             ":meth:`.Select.subquery` method.", "2.1", confidence="low")
     assert match_usage_to_change(use(5, "select(Item).subquery()", "sqlalchemy.select.subquery"), mentioned,
                                  "sqlalchemy") is None
+
+
+def test_a_note_about_some_calls_doesnt_reach_every_call(tmp_path):
+    """Found on the Python Data Science Handbook's notebooks: NumPy 1.12's
+    "``np.linspace`` now raises DeprecationWarning when num cannot be safely
+    interpreted as an integer" made every linspace call deprecated (123 of
+    them); SciPy 1.2's "The functions ``hyp2f0``, ``hyp1f2`` and ``hyp3f0``
+    in ``scipy.special`` have been deprecated" every scipy.special function;
+    scikit-image 0.26's "In ``skimage.transform``, deprecate the use of
+    scalar ``scale``" every skimage.transform function."""
+    text = """NumPy 1.12.0
+============
+
+Deprecations
+------------
+
+- ``np.linspace`` now raises DeprecationWarning when num cannot be safely interpreted as an integer.
+- The functions ``hyp2f0``, ``hyp1f2`` and ``hyp3f0`` in ``scipy.special`` have been deprecated.
+- In ``skimage.transform``, deprecate the use of scalar ``scale``, with ``dimensionality=3`` where this can be passed to a geometric transform constructor.
+- ``np.asscalar`` now emits a DeprecationWarning when called.
+"""
+    entries = {e.api: e for e in parse_sectioned_changelog(text, "numpy")}
+    assert entries["np.linspace"].confidence == "low"  # only some calls warn
+    assert entries["np.asscalar"].confidence == "high"  # every call warns
+    assert {"scipy.special.hyp2f0", "scipy.special.hyp1f2", "scipy.special.hyp3f0"} <= set(entries)
+    assert "scipy.special" not in entries and "skimage.transform" not in entries
+    assert entries["skimage.transform.scale"].confidence == "low"  # a parameter of something unnamed
+
+    (tmp_path / "nb.py").write_text(
+        "import numpy as np\nfrom scipy import special\nfrom skimage import transform\n"
+        "x = np.linspace(0, 15, 1000)\n"
+        "print(special.erf(x), special.hyp2f0(1, 2, x, 1))\n"
+        "img = transform.rescale(x, scale=0.5)\n")
+    usages = scan_directory(str(tmp_path), "numpy") + scan_directory(str(tmp_path), "scipy") \
+        + scan_directory(str(tmp_path), "scikit-image")
+    risks, _ = analyze(usages, list(entries.values()), ["numpy", "scipy", "scikit-image"])
+    found = {(r.usage.line, r.change.api, r.severity) for r in risks}
+    assert (5, "scipy.special.hyp2f0", "deprecated") in found
+    assert not [f for f in found if f[2] != "warning" and f[1] != "scipy.special.hyp2f0"], found
+    assert not [f for f in found if f[0] == 6], found  # rescale(scale=...) isn't a transform constructor

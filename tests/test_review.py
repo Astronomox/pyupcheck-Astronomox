@@ -105,6 +105,61 @@ def test_dedupe_keeps_most_severe_verified_finding():
         [(1, "breaking", True), (2, "deprecated", False)]
 
 
+def test_dedupe_counts_a_line_once_per_note():
+    """select(Item).c.name uses .c and .c.name: one line SQLAlchemy 2.1's
+    removal of .c breaks, listed and counted once (it said 4 BREAKING over
+    the 2 lines it listed)."""
+    from depshift.project import dedupe_risks
+    note = "The ``.c`` and ``.columns`` attributes on :class:`.Select` have been removed."
+    base = {"file": "q.py", "line": 3, "severity": "breaking", "change_description": note}
+    kept = dedupe_risks([dict(base, api="sqlalchemy.select.c.name"), dict(base, api="sqlalchemy.select.c"),
+                         dict(base, line=4, api="sqlalchemy.select.c"),
+                         dict(base, api="sqlalchemy.select.where", change_description="Another note.")])
+    assert [(r["line"], r["api"], r["change_description"][:7]) for r in kept] == [
+        (3, "sqlalchemy.select.c.name", "The ``."), (4, "sqlalchemy.select.c", "The ``."),
+        (3, "sqlalchemy.select.where", "Another")]
+
+
 def test_clean_truncated_reference():
     assert _clean("Import them from ``markupsafe`` instead. :pr:") == "Import them from `markupsafe` instead."
     assert _clean("Removed. :issue:`12") == "Removed."
+
+
+def test_a_call_the_target_takes_as_written_isnt_about_positional_arguments(monkeypatch):
+    """SciPy 1.0's "Positional arguments of ``cdist`` should be replaced
+    with their keyword version" concerns the metric's own arguments: in deep
+    mode, cdist(XA, XB) against cdist(XA, XB, metric='euclidean', *,
+    out=None) is fine. Not pytest.fixture("module"), whose first argument
+    was scope and would now be fixture_function, nor a target that hasn't
+    made the change (no keyword-only parameters yet)."""
+    from depshift import project
+    from depshift.analyzer import Risk
+    from depshift.apisurface import APISurface, FuncSig
+    from depshift.changelog import ChangeEntry
+    from depshift.scanner import Usage
+
+    def surface(version, *sigs):
+        return APISurface(version, functions={s.name: s for s in sigs})
+
+    old = surface("1", FuncSig("pkg.cdist", ["XA", "XB", "metric", "p"]),
+                  FuncSig("pkg.fixture", ["scope", "params"]), FuncSig("pkg.later", ["a", "b"]))
+    new = surface("2", FuncSig("pkg.cdist", ["XA", "XB", "metric", "out"], kwonly=["out"]),
+                  FuncSig("pkg.fixture", ["fixture_function", "scope"], kwonly=["scope"]),
+                  FuncSig("pkg.later", ["a", "b"]))
+    monkeypatch.setattr(project, "extract_surface", lambda package, version: old if version == "1" else new)
+    note = ChangeEntry("deprecated", "pkg.cdist", "Positional arguments of `pkg.cdist` should be replaced "
+                       "with their keyword version.", "1.0")
+
+    def risk(chain, passed, change=note):
+        return Risk(Usage("a.py", passed, "...", chain, "function_call", call_args=[f"pos:{passed}"]),
+                    change, "deprecated")
+
+    two, four = risk("pkg.cdist", 2), risk("pkg.cdist", 4)
+    fixture = risk("pkg.fixture", 1, ChangeEntry("deprecated", "pkg.fixture", "Passing arguments to "
+                                                 "pkg.fixture() as positional arguments is deprecated.", "1.0"))
+    later = risk("pkg.later", 2, ChangeEntry("deprecated", "pkg.later", "Positional arguments of `pkg.later` "
+                                             "are deprecated.", "1.0"))
+    other = Risk(Usage("a.py", 9, "...", "pkg.cdist", "function_call", call_args=["pos:2"]),
+                 ChangeEntry("removed", "pkg.cdist", "`pkg.cdist` was removed.", "1.0"), "breaking")
+    kept = project._taken_as_written([two, four, fixture, later, other], "pkg", "1", "2")
+    assert kept == [four, fixture, later, other]

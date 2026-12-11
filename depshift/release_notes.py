@@ -1664,6 +1664,7 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
             held_by, lead_apis = (held.group(1) if held else None), _leading_apis(line)
     leads = {a.rsplit(".", 1)[-1] for a in lead_apis}
     subjects: set[str] = set()  # names a "``a`` methods of ``X``" phrase makes the subject
+    unsure: set[str] = set()  # names an opening "In ``M``," may only hold
 
     apis = _extract_apis(line)
     # everything named after "in favor of" / "use" / "replaced by" is a
@@ -1920,6 +1921,19 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
     # the API lives now, not what changes
     new_home = _IMPORT_FROM.search(line)
     home = new_home.group(1).strip(".") if new_home else None
+    located = _module_holding(line)
+    if located and located[0] in targets:
+        # "The functions ``hyp2f0``, ``hyp1f2`` and ``hyp3f0`` in
+        # ``scipy.special`` have been deprecated": those three, not every
+        # function of scipy.special
+        module, inside, opens_in = located
+        targets = [f"{module}.{a}" if a in inside else a for a in targets if a != module] or ["unknown"]
+        if opens_in:
+            # "In `skimage.transform`, deprecate the use of scalar `scale`":
+            # a name not written as a class or a call may be a parameter of
+            # something the item doesn't name
+            unsure = {f"{module}.{a}" for a in inside
+                      if not (a[:1].isupper() or _rx(rf"`{{1,2}}{re.escape(a)}\(\)`{{1,2}}").search(line))}
     dotted = [a for a in targets if "." in a and a != home]
     if dotted and not members_of:
         if _LISTED_AFTER_FIRST.search(line) and "." in targets[0]:
@@ -2033,7 +2047,7 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
             continue
         seen.add(api)
         c = conf
-        if not_passing or api in holders_only or _holds_unnamed(line, api) or _of_some(line, api) \
+        if not_passing or api in holders_only or api in unsure or _holds_unnamed(line, api) or _of_some(line, api) \
                 or api in values or api in doing or _only_keyed(line, api):
             c = "low"
         elif api != "unknown" and api.rsplit(".", 1)[-1] not in leads and _ways_of(line, api.rsplit(".", 1)[-1]):
@@ -2044,6 +2058,11 @@ def _classify_item(line: str, section: str | None, version: str) -> list[ChangeE
             # "`scipy.spatial.distance` now enforces that the input vectors
             # are one-dimensional", in a list of expired deprecations: it
             # behaves differently, it didn't go
+            c = "low"
+        elif api != "unknown" and kind in ("removed", "changed", "deprecated", "renamed") and _WARNS_WHEN.search(line) \
+                and not _signature_change(line, api.rsplit(".", 1)[-1]):
+            # "`np.linspace` now raises DeprecationWarning when num cannot be
+            # safely interpreted as an integer": only some calls warn
             c = "low"
         elif api != "unknown" and kind in ("removed", "changed", "deprecated", "renamed") \
                 and (context is None or leads) and api.rsplit(".", 1)[-1] not in leads | subjects \
@@ -2504,6 +2523,41 @@ def _gone(line: str, name: str) -> bool:
         rf"`{{1,2}}~?\.?{re.escape(name)}(?:\(\))?`{{1,2}}[^.;`]{{0,40}}?\b(?:which|that)\b[^.;`]{{0,60}}?"
         r"\b(?:no\s+longer\s+exists?|(?:has|have)\s+been\s+removed|(?:was|were|is|are)\s+(?:now\s+)?removed)\b",
         re.IGNORECASE).search(line) is not None
+
+
+# what an API does under a condition: "`np.linspace` now raises
+# DeprecationWarning when num cannot be safely interpreted as an integer".
+# Not when it is used at all: "emits a warning when called", "when imported"
+_WARNS_WHEN = re.compile(
+    r"\b(?:raises?|warns?|emits?|issues?|gives?|throws?)\b[^.;]{0,60}?\b(?:when|whenever|if|unless)\s+"
+    r"(?!(?:it\s+is\s+|they\s+are\s+|the\s+\w+\s+is\s+)?(?:called|used|imported|accessed|instantiated|invoked|"
+    r"created|constructed|subclassed|referenced|initiali[sz]ed|set|read|run)\b)", re.IGNORECASE)
+
+
+# "The functions ``hyp2f0`` and ``hyp1f2`` in ``scipy.special``", "In
+# `skimage.transform`, deprecate the use of ...": where names live, not
+# what changes
+_IN_MODULE = re.compile(r"\s+in\s+(?:the\s+)?(?::\w+:)?`{1,2}~?([a-z_]\w*(?:\.[a-z_]\w*)+)`{1,2}")
+_OPENS_IN_MODULE = re.compile(
+    r"^\W*in\s+(?:the\s+)?(?::\w+:)?`{1,2}~?([a-z_]\w*(?:\.[a-z_]\w*)+)`{1,2}(?:\s+(?:module|package))?\s*,",
+    re.IGNORECASE)
+
+
+def _module_holding(line: str) -> tuple[str, set[str], bool] | None:
+    """The module a note says the names it lists are in, those (bare) names,
+    and whether the item opens with it ("In ``M``,") rather than lists names
+    "in ``M``"."""
+    opening = _OPENS_IN_MODULE.match(line)
+    if opening:
+        return opening.group(1), {a for a in _extract_apis(line[opening.end():]) if "." not in a}, True
+    for m in _IN_MODULE.finditer(line):
+        before = [s for s in _SPAN.finditer(line) if s.end() <= m.start()]
+        if before and not line[before[-1].end():m.start()].strip():
+            _, names = _run_before(line, before[-1].start())
+            inside = {a for a in [*names, *_extract_apis(before[-1].group(0))] if "." not in a}
+            if inside:
+                return m.group(1), inside, False
+    return None
 
 
 # what an item says an API now does ("`scipy.spatial.distance` now enforces

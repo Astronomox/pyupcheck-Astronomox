@@ -244,7 +244,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: Astronomox/pyupcheck-Astronomox@v0.28.0
+      - uses: Astronomox/pyupcheck-Astronomox@v0.28.1
         # with:
         #   fail-on: breaking   # make the check fail on breaking usages
         #   deep: "false"       # changelog only (faster)
@@ -485,6 +485,7 @@ What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)). Times 
 
 | Version | Date | Highlights |
 |---|---|---|
+| 0.28.2 | 2026-12-11 | A line is counted and listed once per note (`select(Item).c.name` matched twice, so two such lines showed 4 breaking); notes about some calls no longer flag every call: on the Python Data Science Handbook's notebooks, 4 deprecated instead of 151 (`np.linspace`, `scipy.special`, `skimage.transform`, `cdist`) |
 | 0.28.1 | 2026-12-11 | `check-all` no longer crashes on Windows when its output goes to a file or a pipe (it exited 1 with no totals); SQLAlchemy 2.1's notes no longer list every `select` and `mapped_column(default=...)` of a project (210 lines of the 69-dependency project, now none), and `select(...).c` is reported as breaking; times say where they were measured |
 | 0.28.0 | 2026-12-10 | `--deep` reads what a package's own code says is deprecated (pydantic 1.10 to 2.14: 18 APIs); the shared index carries the API surfaces `--deep` compares, so a cold `check-all --deep` of 69 dependencies transfers 6.7 MB instead of 11.9 MB, in 10.9 s instead of 13.6 s; with the index, release notes alone catch 86.9% of breaking lines again, and `migrate` gets 8 of 8 |
 | 0.27.1 | 2026-12-09 | Repeat checks about 4× faster: what release notes say is kept, not parsed again on every run; a repeat `check-all --deep` of 69 dependencies takes 2.0 s instead of 8.1 s |
@@ -519,7 +520,7 @@ What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)). Times 
 | 0.7.0 | 2026-11-20 | `migrate`: verified, mechanical rewrites |
 | 0.6.0 | 2026-11-20 | Accuracy overhaul, accuracy benchmark, lockfiles, object tracking, parallel `check-all`, Trusted Publishing |
 
-Where it stands now: deep mode catches 100% of breaking lines on 56 real upgrades with no false alarms; release notes alone catch 86.9%, also with no false alarms; on a real Flask app it reports 17 breaking lines and 2 deprecated ones, all confirmed; with `--deep` on the Python Data Science Handbook's notebooks (pandas 0.18 → 3.1, scikit-learn 0.17 → 1.9 and four more) it reports 124 breaking and 2 deprecated findings, down from 817 and 600 in 0.23.3, each checked; `check-all` reads saleor's 4,390 files against all 103 of its dependencies in about a minute; `migrate` gets 8 of 8 rewrite cases exactly right; 96.7% of the top 1,000 PyPI packages can be deep-checked. There are 1,156 tests on Python 3.10 to 3.14, at 92.0% coverage of lines and branches.
+Where it stands now: deep mode catches 100% of breaking lines on 56 real upgrades with no false alarms; release notes alone catch 86.9%, also with no false alarms; on a real Flask app it reports 17 breaking lines and 2 deprecated ones, all confirmed; with `--deep` on the Python Data Science Handbook's notebooks (pandas 0.18 → 3.1, scikit-learn 0.17 → 1.10 and five more) it reports 126 breaking lines and 4 deprecated ones, each checked (0.23.3 gave 817 and 600 findings); `check-all` reads saleor's 4,390 files against all 103 of its dependencies in about a minute; `migrate` gets 8 of 8 rewrite cases exactly right; 96.7% of the top 1,000 PyPI packages can be deep-checked. There are 1,159 tests on Python 3.10 to 3.14, at 92.0% coverage of lines and branches.
 
 ## Roadmap
 

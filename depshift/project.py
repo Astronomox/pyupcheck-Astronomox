@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from depshift.analyzer import analyze
-from depshift.apisurface import get_api_changes, get_return_types
+from depshift.apisurface import extract_surface, get_api_changes, get_return_types
 from depshift.cache import DEFAULT_TTL
 from depshift.changelog import (
     collect_changes,
@@ -377,6 +377,7 @@ def run_check(package: str, target_version: str | None, directory: str,
             except Exception:
                 returns = {}
             precise = match_precise(usages, api_changes, import_names, returns)
+            risks = _taken_as_written(risks, package, current, target_version)
             # a line the notes already say breaks keeps their finding, which
             # says more, marked verified. One they only call deprecated is
             # shown breaking: the API is gone from the target (scikit-learn's
@@ -446,12 +447,53 @@ def run_check(package: str, target_version: str | None, directory: str,
     }
 
 
+def _taken_as_written(risks: list, package: str, current: str, target: str) -> list:
+    """Drop a note's findings about passing arguments by position from calls
+    the target version still takes as written: "Positional arguments of
+    ``cdist`` should be replaced with their keyword version" isn't about
+    cdist(XA, XB) once cdist is ``(XA, XB, metric='euclidean', *, out=None)``.
+    Only where the target's signature has keyword-only parameters (the
+    change is made, not just announced) and each argument passed lands on the
+    parameter it did before: pytest.fixture("module") passed ``scope`` and
+    would now pass ``fixture_function``."""
+    from depshift.analyzer import _facts
+
+    calls = [r for r in risks if r.usage.usage_type == "function_call"
+             and _facts(r.change.api, r.change.description).positional]
+    if not calls:
+        return risks
+    old, new = extract_surface(package, current), extract_surface(package, target)
+    if old is None or new is None:
+        return risks
+
+    def positional(surface, api: str) -> list[str] | None:
+        sig = surface.functions.get(api) or surface.functions.get(f"{api}.__init__")
+        if sig is None or sig.has_varargs:
+            return None
+        return [p for p in sig.params if p not in sig.kwonly and p not in ("self", "cls")]
+
+    def taken(r) -> bool:
+        sig = new.functions.get(r.usage.attr_chain) or new.functions.get(f"{r.usage.attr_chain}.__init__")
+        if sig is None or not sig.kwonly:
+            return False
+        before, now = positional(old, r.usage.attr_chain), positional(new, r.usage.attr_chain)
+        passed = next((int(a[4:]) for a in r.usage.call_args or [] if a.startswith("pos:")), 0)
+        return before is not None and now is not None and passed <= len(now) and before[:passed] == now[:passed]
+
+    dropped = {id(r) for r in calls if taken(r)}
+    return [r for r in risks if id(r) not in dropped]
+
+
 def dedupe_risks(risks: list[dict]) -> list[dict]:
     """One finding per (file, line, API): the most severe, verified first.
+    Then one per line and note, as the report lists them, so that what is
+    counted is what is shown: ``select(x).c.name`` uses ``.c`` and
+    ``.c.name``, one line that the removal of ``.c`` breaks.
 
     A removed API usually also has an earlier deprecation notice; once a
     line is known to break, repeating that it was deprecated is noise.
     """
+    from depshift.output import tidy_note
     order = {"breaking": 0, "deprecated": 1, "warning": 2}
     best: dict[tuple, dict] = {}
     for r in risks:
@@ -461,7 +503,16 @@ def dedupe_risks(risks: list[dict]) -> list[dict]:
         if cur is None or rank < (order.get(cur["severity"], 3), 0 if cur.get("precise") else 1):
             best[key] = r
     kept = {id(r) for r in best.values()}
-    return [r for r in risks if id(r) in kept]
+    seen: set[tuple] = set()
+    out = []
+    for r in risks:
+        if id(r) not in kept:
+            continue
+        listed = (r["file"], r["line"], r["severity"], tidy_note(r.get("change_description") or ""))
+        if listed not in seen:
+            seen.add(listed)
+            out.append(r)
+    return out
 
 
 SEVERITY_RANK = {"breaking": 0, "deprecated": 1, "warning": 2}
