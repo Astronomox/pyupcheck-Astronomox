@@ -27,6 +27,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from depshift import timings
+
 _client: httpx.Client | None = None
 _lock = threading.Lock()
 
@@ -128,23 +130,36 @@ def _retry_after(resp: httpx.Response) -> float:
 
 def _get(url: str, max_bytes: int, **kwargs) -> httpx.Response:
     """GET, reading the body only up to ``max_bytes``."""
-    with _slot(url), client().stream("GET", url, **kwargs) as resp:
-        declared = resp.headers.get("content-length")
-        if declared and declared.isdigit() and int(declared) > max_bytes:
-            raise TooLarge(f"{url[:200]} is {int(declared)} bytes (limit {max_bytes})")
-        body = bytearray()
-        for chunk in resp.iter_bytes():
-            body += chunk
-            if len(body) > max_bytes:
-                raise TooLarge(f"{url[:200]} is over {max_bytes} bytes")
-        # a complete, already-read response the callers use as before. The
-        # body is already decompressed (and counted that way, so a gzip
-        # bomb hits the limit too): the headers describing the encoded
-        # body would make httpx decode it a second time.
-        headers = [(k, v) for k, v in resp.headers.multi_items()
-                   if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")]
-        return httpx.Response(resp.status_code, headers=headers, content=bytes(body),
-                              request=resp.request, extensions=resp.extensions)
+    asked = time.perf_counter()
+    status: int | str = "error"
+    wire = 0
+    body = bytearray()
+    with _slot(url):
+        began = time.perf_counter()
+        try:
+            with client().stream("GET", url, **kwargs) as resp:
+                status = resp.status_code
+                declared = resp.headers.get("content-length")
+                if declared and declared.isdigit() and int(declared) > max_bytes:
+                    raise TooLarge(f"{url[:200]} is {int(declared)} bytes (limit {max_bytes})")
+                for chunk in resp.iter_bytes():
+                    body += chunk
+                    if len(body) > max_bytes:
+                        raise TooLarge(f"{url[:200]} is over {max_bytes} bytes")
+                wire = resp.num_bytes_downloaded
+                # a complete, already-read response the callers use as before. The
+                # body is already decompressed (and counted that way, so a gzip
+                # bomb hits the limit too): the headers describing the encoded
+                # body would make httpx decode it a second time.
+                headers = [(k, v) for k, v in resp.headers.multi_items()
+                           if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")]
+                return httpx.Response(resp.status_code, headers=headers, content=bytes(body),
+                                      request=resp.request, extensions=resp.extensions)
+        except Exception as e:
+            status = type(e).__name__ if status == "error" else status
+            raise
+        finally:
+            timings.request(url, status, wire, len(body), time.perf_counter() - began, began - asked)
 
 
 def http_get(url: str, max_bytes: int = MAX_BYTES, **kwargs) -> httpx.Response:
