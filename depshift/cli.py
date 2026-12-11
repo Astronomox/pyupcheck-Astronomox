@@ -1,5 +1,6 @@
 """CLI entry point for pyupcheck."""
 
+import functools
 import os
 import re
 import sys
@@ -11,7 +12,7 @@ from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn
 from rich.table import Table
 from rich.text import Text
 
-from depshift import __version__, timings
+from depshift import __version__, scanner, timings
 from depshift import cache as cache_mod
 from depshift.changelog import (
     get_available_versions,
@@ -83,6 +84,16 @@ FORMATS = click.Choice(["terminal", "json", "md", "html", "sarif", "github"])
 
 
 _REPORTED_CONFIG: set[str] = set()
+
+
+def _reads_once(command):
+    """The command reads the project's files once, however many
+    dependencies it checks (scanner.one_reading)."""
+    @functools.wraps(command)
+    def run(*args, **kwargs):
+        with scanner.one_reading():
+            return command(*args, **kwargs)
+    return run
 
 
 def _timings(show: bool) -> None:
@@ -160,6 +171,7 @@ def show_banner_cmd(static):
 @click.option("--verbose", "-v", is_flag=True, help="Also list lines that release notes only mention")
 @click.option("--timings", "show_timings", is_flag=True,
               help="Then print where the time went (stages, network by site, cache) to stderr")
+@_reads_once
 def check(package, target_version, directory, github_token, fmt, output, fail_on,
           min_severity, exclude, no_cache, quiet, since, deep, verbose, show_timings):
     """Check if upgrading PACKAGE to TARGET_VERSION will break your code."""
@@ -209,6 +221,7 @@ def check(package, target_version, directory, github_token, fmt, output, fail_on
 @click.option("--verbose", "-v", is_flag=True, help="Also list lines that release notes only mention")
 @click.option("--timings", "show_timings", is_flag=True,
               help="Then print where the time went (stages, network by site, cache) to stderr")
+@_reads_once
 def check_all(packages, directory, github_token, fmt, output, fail_on, min_severity, exclude, no_cache, quiet, since,
               deep, jobs, verbose, show_timings):
     """Check ALL dependencies found in requirements.txt / pyproject.toml / setup.cfg / setup.py / environment.yml.
@@ -312,6 +325,7 @@ def check_all(packages, directory, github_token, fmt, output, fail_on, min_sever
 @click.option("--jobs", "-j", type=click.IntRange(1, 64), default=8, show_default=True)
 @click.option("--github-token", envvar="GITHUB_TOKEN", default=None)
 @click.option("--no-cache", is_flag=True)
+@_reads_once
 def fix(directory, dry_run, deep, jobs, github_token, no_cache):
     """Move each pinned dependency to the highest version that is safe for your code.
 
@@ -430,6 +444,7 @@ def fix(directory, dry_run, deep, jobs, github_token, no_cache):
               help="Also print GitHub Actions annotations (one per finding, shown on the PR diff)")
 @click.option("--sarif", "sarif_out", default=None, help="Also write a SARIF file (GitHub code scanning)")
 @click.option("--no-cache", is_flag=True)
+@_reads_once
 def review(base, directory, deep, output, fmt, fail_on, github_token, jobs, annotations, sarif_out, no_cache):
     """Check the dependency versions changed since BASE (for pull requests).
 
@@ -548,7 +563,8 @@ def watch(directory, interval, releases_every, deep, bell, quiet, jobs, github_t
 
     watcher = Watcher(directory, check, latest=latest, direct=direct,
                       releases_every=releases_every * 60, jobs=jobs)
-    with console.status("Reading dependencies" + (" and their latest releases" if releases_every else "") + "..."):
+    with console.status("Reading dependencies" + (" and their latest releases" if releases_every else "") + "..."), \
+            scanner.one_reading():
         events = watcher.start()
     for ev in events:
         print_watch_event(ev, directory, quiet)
@@ -567,7 +583,9 @@ def watch(directory, interval, releases_every, deep, bell, quiet, jobs, github_t
         while cycles is None or n < cycles:
             n += 1
             _time.sleep(interval)
-            for ev in watcher.poll():
+            with scanner.one_reading():  # each round reads the project afresh, once
+                events = watcher.poll()
+            for ev in events:
                 if print_watch_event(ev, directory, quiet) and bell:
                     console.bell()
     except KeyboardInterrupt:
@@ -592,6 +610,7 @@ def watch(directory, interval, releases_every, deep, bell, quiet, jobs, github_t
 @click.option("--dry-run", is_flag=True, help="Print what would be sent, and send nothing")
 @click.option("--github-token", envvar="GITHUB_TOKEN", default=None)
 @click.option("--no-cache", is_flag=True)
+@_reads_once
 def explain(package, target_version, directory, deep, max_findings, effort, model, no_fallbacks,
             dry_run, github_token, no_cache):
     """Ask Claude how to fix what upgrading PACKAGE breaks.
@@ -672,6 +691,7 @@ def explain(package, target_version, directory, deep, max_findings, effort, mode
 @click.option("--exclude", "-e", multiple=True)
 @click.option("--github-token", envvar="GITHUB_TOKEN", default=None)
 @click.option("--no-cache", is_flag=True)
+@_reads_once
 def migrate(package, target_version, directory, write, exclude, github_token, no_cache):
     """Rewrite your code for upgrading PACKAGE to TARGET_VERSION.
 
@@ -892,6 +912,7 @@ def ci_setup(ci_type, directory):
 @click.option("--jobs", "-j", type=click.IntRange(1, 64), default=8, show_default=True)
 @click.option("--github-token", envvar="GITHUB_TOKEN", default=None)
 @click.option("--no-cache", is_flag=True)
+@_reads_once
 def outdated(directory, safe, jobs, github_token, no_cache):
     """List dependencies that have newer versions available.
 
@@ -1024,6 +1045,7 @@ def diff(package, from_version, to_version, github_token, no_cache, since):
 @click.argument("package", callback=_real_argument)
 @click.option("--dir", "-d", "directory", default=".")
 @click.option("--exclude", "-e", multiple=True)
+@_reads_once
 def scan(package, directory, exclude):
     """Scan your code for all usages of PACKAGE."""
     directory = os.path.abspath(directory)

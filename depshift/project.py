@@ -303,8 +303,7 @@ def run_check(package: str, target_version: str | None, directory: str,
         # an exact pin says where you are, not where you may go
         range_spec = None if is_exact_pin(spec) else spec
         if installed:
-            with timings.stage("scan"):
-                usages = scan_directory(directory, import_names, exclude_dirs=cfg.exclude_dirs)
+            usages = scan_directory(directory, import_names, exclude_dirs=cfg.exclude_dirs)
         try:
             # notes are read only for packages your code imports: for the
             # rest, the latest version is all there is to know
@@ -337,8 +336,7 @@ def run_check(package: str, target_version: str | None, directory: str,
 
     current = installed
     if usages is None:
-        with timings.stage("scan"):
-            usages = scan_directory(directory, import_names, exclude_dirs=cfg.exclude_dirs)
+        usages = scan_directory(directory, import_names, exclude_dirs=cfg.exclude_dirs)
     if not usages:
         return {
             "package": package, "current_version": current,

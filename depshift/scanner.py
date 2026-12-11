@@ -10,8 +10,11 @@ import time
 import unicodedata
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from operator import attrgetter
+
+from depshift import timings
 
 
 @dataclass
@@ -1579,6 +1582,7 @@ def scan_notebook(filepath: str, package_name: PackageNames, text: str | None = 
 _RECENT_NS = 3_000_000_000  # a file changed this recently may change again unseen
 _KEEP_PROJECTS = 4
 _KEEP_USAGES = 100_000  # in all remembered scans (django in saleor: 25,000)
+_KEEP_TEXT = 256 << 20  # characters of source kept in memory while a command reads a project once
 
 
 def _stat(path: str):
@@ -1587,6 +1591,12 @@ def _stat(path: str):
     except OSError:
         return None
     return st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino
+
+
+def _decoded(raw: bytes, errors: str) -> str:
+    """``raw`` as open(path, encoding="utf-8", errors=errors).read() gives
+    it: newlines, however written, read as \\n."""
+    return raw.decode("utf-8", errors).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _digest(text: str) -> bytes:
@@ -1609,7 +1619,8 @@ class _Files:
     changing (within the clock's granularity, at the same size), so each of
     those is hashed as it is read, and the hash is checked before reuse."""
 
-    def __init__(self, paths: list[str], stats: tuple | None = None, taken: int | None = None):
+    def __init__(self, paths: list[str], stats: tuple | None = None, taken: int | None = None,
+                 texts: "dict[tuple[str, str], str] | None" = None, kept: list[int] | None = None):
         self.paths = paths
         self.taken = time.time_ns() if taken is None else taken
         self.stats = tuple(_stat(p) for p in paths) if stats is None else stats
@@ -1617,10 +1628,21 @@ class _Files:
         self.recent = {p for p, st in zip(paths, self.stats, strict=True) if st is None or max(st[0], st[1]) >= cutoff}
         self.digests: dict[tuple[str, str], bytes] = {}
         self._fingerprint: bytes | None = None
+        # what was read, while a command reads the project once (None: read each time)
+        self.texts = texts
+        self.raw: dict[str, bytes] = {}
+        self._kept = kept if kept is not None else [0]
+        self._only: dict[tuple[str, ...], _Files] = {}
+        self._made: list[_Snapshot] = []  # snapshots of these very files, as read through this object
 
     def only(self, suffixes: tuple[str, ...]) -> "_Files":
-        keep = [i for i, p in enumerate(self.paths) if p.endswith(suffixes)]
-        return _Files([self.paths[i] for i in keep], tuple(self.stats[i] for i in keep), self.taken)
+        if suffixes not in self._only:
+            keep = [i for i, p in enumerate(self.paths) if p.endswith(suffixes)]
+            child = _Files([self.paths[i] for i in keep], tuple(self.stats[i] for i in keep),
+                           self.taken, self.texts, self._kept)
+            child.raw = self.raw
+            self._only[suffixes] = child
+        return self._only[suffixes]
 
     @property
     def fingerprint(self) -> bytes:
@@ -1629,20 +1651,41 @@ class _Files:
         return self._fingerprint
 
     def read(self, path: str, errors: str) -> str:
-        with open(path, encoding="utf-8", errors=errors) as f:
-            text = f.read()
+        if self.texts is None:
+            with open(path, encoding="utf-8", errors=errors) as f:
+                text = f.read()
+        else:  # the file is read once; each way of decoding it, once
+            kept = self.texts.get((path, errors))
+            if kept is None:
+                raw = self.raw.get(path)
+                if raw is None:
+                    with open(path, "rb") as f:
+                        raw = f.read()
+                    self._keep(self.raw, path, raw)
+                kept = _decoded(raw, errors)
+                self._keep(self.texts, (path, errors), kept)
+            text = kept
         if path in self.recent:
             self.digests[(path, errors)] = _digest(text)
         return text
+
+    def _keep(self, store: dict, key, value) -> None:
+        if self._kept[0] + len(value) <= _KEEP_TEXT:
+            store[key] = value
+            self._kept[0] += len(value)
 
     def snapshot(self) -> _Snapshot | None:
         """What to keep with a result computed from these files; None if the
         result can't be reused (a recently changed file wasn't read)."""
         if not self.recent <= {path for path, _ in self.digests}:
             return None
-        return _Snapshot(self.fingerprint, tuple((p, e, d) for (p, e), d in self.digests.items()))
+        made = _Snapshot(self.fingerprint, tuple((p, e, d) for (p, e), d in self.digests.items()))
+        self._made.append(made)
+        return made
 
     def unchanged_since(self, snapshot: _Snapshot) -> bool:
+        if any(made is snapshot for made in self._made):
+            return True  # computed from these files as this command read them
         if self.fingerprint != snapshot.fingerprint:
             return False
         for path, errors, digest in snapshot.digests:
@@ -1667,6 +1710,47 @@ _scan_memo: "OrderedDict[tuple, tuple[_Snapshot, list[Usage]]]" = OrderedDict()
 _scan_lock = threading.Lock()
 
 
+# While a command runs, every scan of a project uses one listing of its files
+# and reads each file once, so every dependency is checked against the same
+# code. Listing, stat-ing and opening every file once per dependency made a
+# check-all of 69 dependencies on 98 files make 8,451 stat calls and 6,860
+# opens: 0.3 s on Linux, about 10 s on a Windows laptop, where those calls
+# are slow (an antivirus looks at each open).
+_reading: dict[tuple, _Files] = {}
+_reading_lock = threading.Lock()
+_readers = [0]
+
+
+@contextmanager
+def one_reading():
+    """Within this, each project is listed and its files read once, however
+    many dependencies are checked (nested uses share the outermost)."""
+    with _reading_lock:
+        _readers[0] += 1
+    try:
+        yield
+    finally:
+        with _reading_lock:
+            _readers[0] -= 1
+            if not _readers[0]:
+                _reading.clear()
+
+
+def _files(directory: str, excludes: set[str], include_notebooks: bool) -> _Files:
+    """The project's source files: the command's one reading of them, if
+    one is open (see one_reading), else listed now."""
+    key = (os.path.abspath(directory), frozenset(excludes), include_notebooks)
+    with _reading_lock:
+        reading = _readers[0] > 0
+        files = _reading.get(key) if reading else None
+    if files is None:
+        files = _Files(list(_source_files(directory, excludes, include_notebooks)), texts={} if reading else None)
+        if reading:
+            with _reading_lock:
+                files = _reading.setdefault(key, files)
+    return files
+
+
 def clear_memo() -> None:
     """Forget every remembered result (they are only ever reused for
     unchanged files; this is for tests)."""
@@ -1678,7 +1762,7 @@ def clear_memo() -> None:
 
 def _project_index(directory: str, excludes: set[str], files: _Files | None = None) -> _Index:
     if files is None:
-        files = _Files(list(_source_files(directory, excludes, include_notebooks=False)))
+        files = _files(directory, excludes, include_notebooks=False)
     key = (os.path.abspath(directory), frozenset(excludes))
     with _index_lock:  # one build at a time: other threads wait for it rather than repeat it
         kept = _index_memo.get(key)
@@ -1708,7 +1792,7 @@ def _copy(u: Usage) -> Usage:
 def scan_directory(directory: str, package_name: PackageNames, exclude_dirs: set[str] | None = None,
                    include_notebooks: bool = True) -> list[Usage]:
     """Recursively scan a directory for usages of package_name."""
-    with _one_scan_at_a_time:
+    with _one_scan_at_a_time, timings.stage("scan"):  # timed once its turn comes
         return _scan_directory(directory, package_name, exclude_dirs, include_notebooks)
 
 
@@ -1716,7 +1800,7 @@ def _scan_directory(directory: str, package_name: PackageNames, exclude_dirs: se
                     include_notebooks: bool) -> list[Usage]:
     excludes = DEFAULT_EXCLUDES | set(exclude_dirs or ())
     names = _as_names(package_name)
-    files = _Files(list(_source_files(directory, excludes, include_notebooks)))
+    files = _files(directory, excludes, include_notebooks)
     key = (os.path.abspath(directory), tuple(names), frozenset(excludes), include_notebooks)
     with _scan_lock:
         kept = _scan_memo.get(key)

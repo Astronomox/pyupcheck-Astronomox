@@ -2,6 +2,15 @@
 
 All notable changes to pyupcheck are documented here. Times were measured on a cloud machine with a fast connection to PyPI and GitHub unless an entry says otherwise. Byte and request counts don't depend on the machine; times mostly depend on the connection (see 0.28.1).
 
+## [0.29.1] - 2026-12-11
+
+### Fixed
+- **A command reads your project's files once.** Every dependency was scanned from a fresh listing of the project, with every file stat-ed and opened again. A `check-all` of 69 dependencies on a project of 98 files made 69 directory walks, 6,762 stat calls and 6,860 file opens. That is 0.2 s on Linux. On a Windows laptop, where opening a file costs far more, it was most of a 12.4 s run with everything cached: the scans take turns, and 82 s of scanning and waiting, summed over 8 threads, comes to roughly 10 s. Now a command lists the project once and reads each file once: 1 walk, 98 stat calls and 98 opens on that project, with the same 4,274 uses found. `check`, `check-all`, `fix`, `review`, `explain`, `migrate`, `outdated` and `scan` read once per command. `watch` reads once per round, so it still sees your edits. Every dependency a command checks is checked against the same code.
+- **`--timings` counts scanning, not waiting.** Scans take turns (running them together made them slower), and "reading your code" counted the time each one waited for its turn. That put it at 82 s on that laptop, when the scanning itself took roughly 10 s.
+
+### Changed
+- **0.29.0's download figures, measured again against the rebuilt index.** They were measured with the index's release lists built locally. Now that the index has them, on the same project and at the same time: 0.28.2 transfers 6.7 MB (17.2 MB unpacked) in 154 requests. 0.29.0 transfers 2.9 MB (5.1 MB unpacked) with the project's packages installed and 4.9 MB (7.0 MB unpacked) without, in 164 requests (each imported package's releases feed is read to confirm the index's list is current). The findings are the same.
+
 ## [0.29.0] - 2026-12-11
 
 ### Added
