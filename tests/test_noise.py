@@ -74,10 +74,13 @@ def test_parameter_change_only_hits_calls_that_pass_it(tmp_path):
     assert [(r.usage.line, r.severity) for r in risks] == [(8, "deprecated")]
 
 
-def test_passing_a_parameter_a_vague_note_names_is_a_mention_not_a_break():
+def test_passing_a_parameter_a_vague_note_names_is_not_a_finding():
     """microblog passes primaryjoin= to relationship(); SQLAlchemy 2.1's
     note about ORM entities in primaryjoin expressions is low confidence, so
-    it must not count as breaking (it did, with exit 1)."""
+    it must not count as breaking (it did, with exit 1). Nor is it listed:
+    the note names the parameter on the way to something else, like the
+    ones naming :paramref:`_orm.mapped_column.default`, which listed every
+    mapped_column(default=...) of a project (90 lines)."""
     from depshift.analyzer import match_usage_to_change
     from depshift.changelog import ChangeEntry
     from depshift.scanner import Usage
@@ -86,7 +89,7 @@ def test_passing_a_parameter_a_vague_note_names_is_a_mention_not_a_break():
     vague = ChangeEntry("removed", "_orm.relationship.primaryjoin", "ORM entities can now be involved within "
                         "the SQL expressions used within :paramref:`_orm.relationship.primaryjoin`", "2.1",
                         confidence="low")
-    assert match_usage_to_change(usage, vague, "sqlalchemy").severity == "warning"
+    assert match_usage_to_change(usage, vague, "sqlalchemy") is None
     clear = ChangeEntry("removed", "relationship.primaryjoin", "The ``primaryjoin`` parameter was removed.", "2.1",
                         confidence="high")
     assert match_usage_to_change(usage, clear, "sqlalchemy").severity == "breaking"
@@ -99,3 +102,33 @@ def test_sphinx_section_links_are_not_apis():
     apis = _extract_marked_apis(line)
     assert "_orm.mapped_column.default" in apis
     assert not any("change_12168" in a or "dataclasses" in a for a in apis)
+
+
+def test_a_call_named_for_a_class_makes_one():
+    """SQLAlchemy 2.1 removed ``.c`` from what select() makes, so
+    select(...).c is Select.c, as create_engine(...).execute is
+    Engine.execute. stmt.select() is the method, not a second Select; and a
+    member a note only mentions (Select.subquery, which it recommends)
+    doesn't reach every query that calls it."""
+    from depshift.analyzer import match_usage_to_change
+    from depshift.changelog import ChangeEntry
+    from depshift.scanner import Usage
+
+    def use(line, code, chain, kind="function_call"):
+        return Usage("q.py", line, code, chain, kind, held="sqlalchemy.select" if chain.count(".") > 1 else None)
+
+    columns = ChangeEntry("removed", "Select.c", "The ``.c`` attribute on :class:`.Select` has been removed.", "2.1",
+                          confidence="medium")
+    assert match_usage_to_change(use(1, "select(Item).c.name", "sqlalchemy.select.c", "attribute_access"),
+                                 columns, "sqlalchemy").severity == "breaking"
+    assert match_usage_to_change(use(2, "select(Item).where(x)", "sqlalchemy.select.where"), columns,
+                                 "sqlalchemy") is None
+    method = ChangeEntry("removed", "Select.select", "The ``Select.select()`` method has been removed.", "2.1",
+                         confidence="medium")
+    assert match_usage_to_change(use(3, "stmt.select()", "sqlalchemy.select.select"), method,
+                                 "sqlalchemy").severity == "breaking"
+    assert match_usage_to_change(use(4, "select(Item)", "sqlalchemy.select"), method, "sqlalchemy") is None
+    mentioned = ChangeEntry("removed", "Select.subquery", "... without the need to explicitly call the "
+                            ":meth:`.Select.subquery` method.", "2.1", confidence="low")
+    assert match_usage_to_change(use(5, "select(Item).subquery()", "sqlalchemy.select.subquery"), mentioned,
+                                 "sqlalchemy") is None

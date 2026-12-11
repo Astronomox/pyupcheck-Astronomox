@@ -7,6 +7,7 @@ which strip control sequences from untrusted text (see safe.py)."""
 import json as _json
 import os
 import re
+import sys
 from dataclasses import dataclass
 
 from rich.console import Console
@@ -186,6 +187,25 @@ def sym(fancy: str, plain: str) -> str:
         return fancy
     except (UnicodeEncodeError, LookupError):
         return plain
+
+
+def tolerant_streams() -> None:
+    """Make stdout and stderr write what their encoding can't hold as "?"
+    instead of raising. On Windows, output redirected to a file or a pipe
+    (CI logs) is cp1252, and one character it lacks, a "₦" in a line of
+    code or an arrow in a release note, would end the run with a traceback
+    and exit 1 however clean the project. UTF-8 streams are left alone."""
+    for stream in (sys.stdout, sys.stderr):
+        encoding = (getattr(stream, "encoding", None) or "utf-8").lower().replace("_", "-")
+        if encoding.startswith("utf"):
+            continue
+        reconfigure = getattr(stream, "reconfigure", None)  # (not on every stand-in stream)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(errors="replace")
+        except (ValueError, OSError):
+            pass  # closed, or can't be changed: leave it as it is
 
 
 def make_badge(text: str, style: str) -> str:
@@ -432,7 +452,9 @@ def print_summary(results: list[dict], elapsed: float | None = None) -> None:
                and not (r.get("unchecked") and not r.get("risks")))
 
     console.print()
-    console.rule(style="dim")
+    # (characters given: rich draws a rule without a title in "─" even where
+    # its ASCII fallback is due, and cp1252 output can't hold it)
+    console.rule(characters=sym("─", "-"), style="dim")
     parts = [f"[bold red]{total_breaking} breaking[/]" if total_breaking else "[green]0 breaking[/]",
              f"[yellow]{total_deprecated} deprecated[/]" if total_deprecated else "[dim]0 deprecated[/]",
              f"[green]{safe} safe[/]"]

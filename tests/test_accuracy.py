@@ -942,3 +942,34 @@ def test_qualified_advice_is_not_a_drop_in_replacement():
     got = {e.api: e.replacement for e in _classify_item(
         "Removed ``foo``; use ``bar`` with the same arguments.", "removed", "2.0")}
     assert got == {"foo": "bar"}
+
+
+_SELECT_NOTE = (
+    "- The ``.c`` and ``.columns`` attributes on the :class:`.Select` and :class:`.TextualSelect` constructs, "
+    "which are not instances of :class:`.FromClause`, have been removed completely, in addition to the "
+    "``.select()`` method as well as other codepaths which would implicitly generate a subquery from a "
+    ":class:`.Select` without the need to explicitly call the :meth:`.Select.subquery` method.")
+
+
+def test_dotted_member_belongs_to_the_classes_named():
+    """SQLAlchemy 2.1: "the ``.select()`` method" is Select.select, not the
+    sqlalchemy.select() every query calls (59 lines of one project were
+    listed under it); and "not instances of FromClause" doesn't remove
+    FromClause. Docs reST and the GitHub release's Markdown alike."""
+    markdown = _SELECT_NOTE.replace("``", "`").replace(":class:`.", "`").replace(":meth:`.", "`")
+    for text in (_SELECT_NOTE, markdown):
+        found = {e.api: e.kind for e in parse_changelog_text(text, "2.1")}
+        assert {"Select.c", "Select.columns", "TextualSelect.c", "TextualSelect.columns",
+                "Select.select", "TextualSelect.select"} <= set(found), text
+        assert "select" not in found and "FromClause" not in found
+        assert set(found.values()) == {"removed"}
+
+
+def test_dotted_member_of_nothing_named_names_no_api():
+    assert [e.api for e in parse_changelog_text("- Removed the ``.foo()`` method.", "2.1")] == ["unknown"]
+    # written without the dot too: the name is the package's own
+    assert [e.api for e in parse_changelog_text("- The ``.foo()`` and ``foo()`` helpers were removed.", "2.1")] \
+        == ["foo"]
+    # the dot Sphinx puts before a class name stays a class
+    assert [e.api for e in parse_changelog_text("- Removed the deprecated `.LegacyThing` class.", "2.1")] \
+        == ["LegacyThing"]

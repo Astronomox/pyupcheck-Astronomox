@@ -516,7 +516,7 @@ footer a:hover{text-decoration:underline}
       - <span class="y-k">uses:</span> <span class="y-s">actions/checkout@v7</span>
         <span class="y-k">with:</span>
           <span class="y-k">fetch-depth:</span> <span class="y-s">0</span>
-      - <span class="y-k">uses:</span> <span class="y-s">Astronomox/pyupcheck-Astronomox@v0.27.1</span>
+      - <span class="y-k">uses:</span> <span class="y-s">Astronomox/pyupcheck-Astronomox@v0.28.0</span>
         <span class="y-k">with:</span>
           <span class="y-k">fail-on:</span> <span class="y-s">breaking</span>  <span class="y-c"># or: never</span></pre>
     </div>
@@ -533,7 +533,7 @@ footer a:hover{text-decoration:underline}
     <div class="faq">
       <details class="reveal"><summary>Does it install or run the packages it checks?</summary><p>No. It downloads the published wheel or source of each version and reads it as text. Nothing is imported or executed, so checking a package can't run its code.</p></details>
       <details class="reveal"><summary>How is this different from Dependabot or Renovate?</summary><p>They tell you a new version exists and open the PR. pyupcheck tells you what that PR breaks in <em>your</em> code, line by line, and can fix it. Use them together: the GitHub Action comments on their PRs.</p></details>
-      <details class="reveal"><summary>What does “deep mode” cost?</summary><p>Time: it downloads both versions of each package (a few seconds each, cached afterwards). It's what reaches 100% on the benchmark; changelog-only mode is faster and catches about 87%, with no false alarms.</p></details>
+      <details class="reveal"><summary>What does “deep mode” cost?</summary><p>Time: it reads what both versions of each package define. For 100 popular packages the shared index usually has that; otherwise it downloads both versions (a few seconds each on a fast connection, cached afterwards). It's what reaches 100% on the benchmark; changelog-only mode is faster and catches about 87%, with no false alarms.</p></details>
       <details class="reveal"><summary>Does <code>explain</code> send my code anywhere?</summary><p>Only when you run it, and only the few lines around each breaking usage, plus the release note. It says how much it's about to send first, and <code>--dry-run</code> prints the exact request without sending it. Everything else runs locally.</p></details>
       <details class="reveal"><summary>Which projects does it understand?</summary><p>requirements files, <code>pyproject.toml</code> (PEP 621, Poetry, PDM, uv, pixi), Pipfile, setup.cfg, setup.py, conda <code>environment.yml</code> and <code>pixi.toml</code>, plus all the major lockfiles. Type stubs and Jupyter notebooks are scanned too.</p></details>
     </div>
