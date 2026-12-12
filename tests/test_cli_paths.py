@@ -83,9 +83,59 @@ def test_check_all_that_can_look_up_nothing_says_so(project, monkeypatch):
     assert "1 not checked across 1 package" in r.output
     assert "note: couldn't read PyPI (not there or not reachable) for 1 package." in r.output
     assert "Every checked package is safe" not in r.output
-    r = run("check-all", "-d", str(project), "-f", "json")
-    [entry] = json.loads(r.output)["results"]
+    assert "couldn't look up its versions" in r.output  # (not "couldn't read its release notes")
+    # a run that checked nothing doesn't pass, whatever --fail-on says
+    assert r.exit_code == 2
+    assert "error: flask couldn't be checked, so it isn't known to be safe to upgrade" in r.stderr
+    r = run("check-all", "-d", str(project), "-f", "json", "--fail-on", "never")
+    assert r.exit_code == 2
+    [entry] = json.loads(r.stdout)["results"]  # the error went to stderr: the report is whole
     assert entry["unchecked"] and entry["current_version"] == "2.2.5"
+
+
+def test_check_all_that_checked_some_packages_exits_as_before(tmp_path, monkeypatch):
+    from depshift import project as project_mod
+    (tmp_path / "requirements.txt").write_text("flask==2.2.5\nrequests==2.31.0\n")
+    monkeypatch.setattr(project_mod, "run_check", lambda name, *a, **k: result() if name == "flask" else None)
+    r = run("check-all", "-d", str(tmp_path))
+    assert r.exit_code == 0 and "1 not checked across 2 packages" in r.output
+    assert "could be checked" not in r.output
+
+
+def test_check_all_says_when_none_of_several_packages_could_be_checked(tmp_path, monkeypatch):
+    from depshift import project as project_mod
+    (tmp_path / "requirements.txt").write_text("flask==2.2.5\nrequests==2.31.0\n")
+    monkeypatch.setattr(project_mod, "run_check", lambda *a, **k: None)
+    r = run("check-all", "-d", str(tmp_path), "-q")
+    assert r.exit_code == 2
+    assert "error: no package could be checked, so none is known to be safe to upgrade" in r.stderr
+
+
+def test_check_that_could_not_check_its_package_exits_2(project, monkeypatch):
+    monkeypatch.setattr(cli, "run_check", lambda *a, **k: result(
+        unchecked=True, safe_count=0, warnings=["current version unknown: install the package"]))
+    r = run("check", "flask", "-d", str(project), "--fail-on", "never")
+    assert r.exit_code == 2 and "error: flask couldn't be checked" in r.stderr
+
+
+def test_a_package_that_went_unchecked_says_why_in_its_row():
+    from depshift.output import DEFAULT_VIEW, _code_cell
+    from depshift.project import NOT_LOOKED_UP
+
+    def cell(warning):
+        return _code_cell(result(unchecked=True, warnings=[warning]), DEFAULT_VIEW)
+    assert "couldn't look up its versions" in cell(NOT_LOOKED_UP)
+    assert "current version unknown" in cell("current version unknown: install the package, pin it with ==")
+    assert "its check crashed" in cell("check crashed (ValueError: x)")
+    assert "couldn't read its release notes" in cell("could not read: GitHub releases (HTTP 403)")
+
+
+def test_a_run_checked_nothing_only_when_no_package_was_checked_and_nothing_was_found():
+    from depshift.project import checked_nothing
+    assert checked_nothing([result(unchecked=True), result(package="jinja2", unchecked=True)])
+    assert not checked_nothing([result(unchecked=True), result(package="jinja2")])
+    assert not checked_nothing([result(unchecked=True, risks=[BREAKING], breaking_count=1)])
+    assert not checked_nothing([])
 
 
 def test_check_all_without_dependency_files(tmp_path):

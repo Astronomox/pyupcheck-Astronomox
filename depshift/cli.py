@@ -45,6 +45,7 @@ from depshift.output import (
 from depshift.project import (
     check_change,
     check_dependency,
+    checked_nothing,
     filter_by_since,
     highest_safe_version,
     is_exact_pin,
@@ -104,6 +105,20 @@ def _timings(show: bool) -> None:
         click.get_current_context().call_on_close(lambda: click.echo(timings.report(), err=True))
 
 
+def _fail_if_nothing_checked(results: list[dict]) -> None:
+    """A run that could check none of its packages vouches for none: say so
+    on stderr (stdout may hold a report) and exit 2, as for a package that
+    can't be found, whatever --fail-on says."""
+    if not checked_nothing(results):
+        return
+    if len(results) == 1:
+        err_console.print(f"[red]error:[/] {esc(results[0]['package'])} couldn't be checked, "
+                          "so it isn't known to be safe to upgrade")
+    else:
+        err_console.print("[red]error:[/] no package could be checked, so none is known to be safe to upgrade")
+    sys.exit(2)
+
+
 def _config(directory: str):
     """The project's configuration; problems with it are reported (once, on
     stderr), never silently ignored."""
@@ -160,7 +175,8 @@ def show_banner_cmd(static):
 @click.option("--github-token", envvar="GITHUB_TOKEN", default=None)
 @click.option("--format", "-f", "fmt", type=FORMATS, default="terminal")
 @click.option("--output", "-o", default=None, help="Write report to file")
-@click.option("--fail-on", type=click.Choice(["breaking", "deprecated", "any", "never"]), default=None)
+@click.option("--fail-on", type=click.Choice(["breaking", "deprecated", "any", "never"]), default=None,
+              help="Exit 1 on these findings (default: breaking). Exit 2 means nothing could be checked")
 @click.option("--min-severity", type=click.Choice(["breaking", "deprecated", "warning"]), default=None)
 @click.option("--exclude", "-e", multiple=True)
 @click.option("--no-cache", is_flag=True)
@@ -198,6 +214,7 @@ def check(package, target_version, directory, github_token, fmt, output, fail_on
         sys.exit(2)
 
     emit([result], fmt, output, quiet, view)
+    _fail_if_nothing_checked([result])
     sys.exit(1 if should_fail([result], cfg.fail_on) else 0)
 
 
@@ -209,7 +226,8 @@ def check(package, target_version, directory, github_token, fmt, output, fail_on
 @click.option("--github-token", envvar="GITHUB_TOKEN", default=None)
 @click.option("--format", "-f", "fmt", type=FORMATS, default="terminal")
 @click.option("--output", "-o", default=None)
-@click.option("--fail-on", type=click.Choice(["breaking", "deprecated", "any", "never"]), default=None)
+@click.option("--fail-on", type=click.Choice(["breaking", "deprecated", "any", "never"]), default=None,
+              help="Exit 1 on these findings (default: breaking). Exit 2 means nothing could be checked")
 @click.option("--min-severity", type=click.Choice(["breaking", "deprecated", "warning"]), default=None)
 @click.option("--exclude", "-e", multiple=True)
 @click.option("--no-cache", is_flag=True)
@@ -312,6 +330,7 @@ def check_all(packages, directory, github_token, fmt, output, fail_on, min_sever
     else:
         emit(results, fmt, output, quiet)
 
+    _fail_if_nothing_checked(results)
     sys.exit(1 if should_fail(results, cfg.fail_on) else 0)
 
 

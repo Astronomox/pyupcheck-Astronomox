@@ -245,7 +245,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: Astronomox/pyupcheck-Astronomox@v0.29.1
+      - uses: Astronomox/pyupcheck-Astronomox@v0.29.2
         # with:
         #   fail-on: breaking   # make the check fail on breaking usages
         #   deep: "false"       # changelog only (faster)
@@ -265,7 +265,7 @@ pyupcheck review --base origin/main
 
 ## CI integration
 
-Exit code is 1 when the `--fail-on` condition is met:
+Exit code is 1 when the `--fail-on` condition is met, and 2 when no package could be checked (PyPI unreachable with nothing cached, say), whatever `--fail-on` says:
 
 ```bash
 pyupcheck check-all --fail-on breaking     # default
@@ -488,6 +488,7 @@ What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)). Times 
 
 | Version | Date | Highlights |
 |---|---|---|
+| 0.30.0 | 2026-12-12 | `check-all` exits 2 when it could check no package, instead of passing having checked nothing (PyPI unreachable with nothing cached, say); `check` does the same for its package |
 | 0.29.2 | 2026-12-12 | An upgrade keeps parsed release notes unless the parser changed: the first check after one took 1.5 s instead of 4.8 s on a 69-dependency project. Checks no longer queue behind the cache; a dependency whose versions can't be looked up is reported as not checked instead of left out; `--timings` shows how long each stage ran |
 | 0.29.1 | 2026-12-11 | A command reads your project's files once, not once per dependency: a `check-all` of 69 dependencies on 98 files opened files 6,860 times, most of a 12.4 s run on a Windows laptop; now 98 |
 | 0.29.0 | 2026-12-11 | `--timings` shows where a run's time goes. The shared index carries each package's release list from PyPI, and `--deep` reads the version your project runs from its environment (only if every file matches the wheel), so a cold `check-all --deep` of 69 dependencies transfers 2.9 MB instead of 6.7 MB, or 4.9 MB without the project's packages installed, with the same findings. The index is built every six hours |
@@ -526,7 +527,7 @@ What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)). Times 
 | 0.7.0 | 2026-11-20 | `migrate`: verified, mechanical rewrites |
 | 0.6.0 | 2026-11-20 | Accuracy overhaul, accuracy benchmark, lockfiles, object tracking, parallel `check-all`, Trusted Publishing |
 
-Where it stands now: deep mode catches 100% of breaking lines on 56 real upgrades with no false alarms; release notes alone catch 86.9%, also with no false alarms; on a real Flask app it reports 17 breaking lines and 2 deprecated ones, all confirmed; with `--deep` on the Python Data Science Handbook's notebooks (pandas 0.18 → 3.1, scikit-learn 0.17 → 1.10 and five more) it reports 126 breaking lines and 4 deprecated ones, each checked (0.23.3 gave 817 and 600 findings); `check-all` reads saleor's 4,390 files against all 103 of its dependencies in about a minute; `migrate` gets 8 of 8 rewrite cases exactly right; 96.7% of the top 1,000 PyPI packages can be deep-checked. There are 1,203 tests on Python 3.10 to 3.14, at 92.1% coverage of lines and branches.
+Where it stands now: deep mode catches 100% of breaking lines on 56 real upgrades with no false alarms; release notes alone catch 86.9%, also with no false alarms; on a real Flask app it reports 17 breaking lines and 2 deprecated ones, all confirmed; with `--deep` on the Python Data Science Handbook's notebooks (pandas 0.18 → 3.1, scikit-learn 0.17 → 1.10 and five more) it reports 126 breaking lines and 4 deprecated ones, each checked (0.23.3 gave 817 and 600 findings); `check-all` reads saleor's 4,390 files against all 103 of its dependencies in about a minute; `migrate` gets 8 of 8 rewrite cases exactly right; 96.7% of the top 1,000 PyPI packages can be deep-checked. There are 1,208 tests on Python 3.10 to 3.14, at 92.1% coverage of lines and branches.
 
 ## Roadmap
 

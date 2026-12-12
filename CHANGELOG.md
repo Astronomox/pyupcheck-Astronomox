@@ -2,6 +2,14 @@
 
 All notable changes to pyupcheck are documented here. Times were measured on a cloud machine with a fast connection to PyPI and GitHub unless an entry says otherwise. Byte and request counts don't depend on the machine; times mostly depend on the connection (see 0.28.1).
 
+## [0.30.0] - 2026-12-12
+
+### Changed
+- **`check-all` fails when it could check no package.** A run that could check none of its packages (PyPI unreachable with nothing cached, say) listed each one as not checked and exited 0, so CI passed having checked nothing. It now exits 2, as `check` does for a package it can't find, whatever `--fail-on` says, and says why on stderr, leaving a report on stdout whole. `check` does the same for a package it couldn't check. A run that checked at least one package exits as before. Offline with nothing cached, this stops the pre-commit hook too: `SKIP=pyupcheck git commit` skips it.
+
+### Fixed
+- **A package that went unchecked says why in its row.** `check-all`'s table said "couldn't read its release notes" for every package it couldn't check, also one whose versions couldn't be looked up. It now says "couldn't look up its versions", "current version unknown" or "its check crashed" where that is why.
+
 ## [0.29.2] - 2026-12-12
 
 ### Fixed

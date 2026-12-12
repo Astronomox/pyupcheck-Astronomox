@@ -555,6 +555,12 @@ def should_fail(results: list[dict], fail_on: str) -> bool:
     return breaking > 0
 
 
+def checked_nothing(results: list[dict]) -> bool:
+    """No package of a run could be checked, and nothing was found in any:
+    such a run vouches for none of them, whatever --fail-on says."""
+    return bool(results) and all(r.get("unchecked") and not r.get("risks") for r in results)
+
+
 def fixable_count(package: str, old: str, new: str, directory: str, cfg,
                    github_token: str | None) -> int | None:
     """How many breaking usages `migrate` would fix automatically."""

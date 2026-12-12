@@ -1,3 +1,6 @@
+# Labels are left to Dependabot, which creates its own ("dependencies" and one
+# per ecosystem). A label named here must already exist in the repository, or
+# every pull request gets an error comment instead.
 version: 2
 updates:
   - package-ecosystem: "pip"
@@ -5,12 +8,8 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
-    labels:
-      - "dependencies"
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "monthly"
-    labels:
-      - "dependencies"
