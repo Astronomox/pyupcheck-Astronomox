@@ -269,14 +269,25 @@ def project_dependencies(directory: str, cfg):
     return deps, locks
 
 
+NOT_LOOKED_UP = "could not read: PyPI (not there or not reachable)"  # said once in check-all's summary
+
+
 def check_dependency(dep, locks, directory: str, cfg, github_token: str | None = None,
-                     deep: bool = False, since: str | None = None) -> dict | None:
-    """One dependency of a project, checked against its latest allowed version."""
+                     deep: bool = False, since: str | None = None) -> dict:
+    """One dependency of a project, checked against its latest allowed version.
+    One whose versions can't be looked up is reported as not checked."""
     lock = locks.get(dep.name)
     r = run_check(dep.name, None, directory, github_token, cfg, since=since, pinned=dep.pinned_version,
                           deep=deep, spec=specifier_of(dep.raw),
                           locked=lock.version if lock else None)
-    if r and dep.source.endswith(UNDECLARED):
+    if r is None:
+        # Left out of the report, it went uncounted: a run that could look up
+        # no versions at all (PyPI unreachable) said "0 packages" and that
+        # every checked package was safe.
+        return {"package": dep.name, "current_version": dep.pinned_version, "target_version": "?",
+                "risks": [], "safe_count": 0, "breaking_count": 0, "deprecated_count": 0,
+                "unchecked": True, "warnings": [NOT_LOOKED_UP]}
+    if dep.source.endswith(UNDECLARED):
         r["undeclared"] = True
         r.setdefault("warnings", []).append(
             f"imported by your code but not declared as a dependency "

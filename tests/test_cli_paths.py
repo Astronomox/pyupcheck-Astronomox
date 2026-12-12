@@ -74,6 +74,20 @@ def test_check_fail_on_and_report_file(project, monkeypatch, tmp_path):
     assert run("check", "flask", "-d", str(project), "--fail-on", "never", "-q").exit_code == 0
 
 
+def test_check_all_that_can_look_up_nothing_says_so(project, monkeypatch):
+    # PyPI unreachable: every dependency was left out, and the run said
+    # "0 packages" and that every checked package was safe
+    from depshift import project as project_mod
+    monkeypatch.setattr(project_mod, "run_check", lambda *a, **k: None)
+    r = run("check-all", "-d", str(project))
+    assert "1 not checked across 1 package" in r.output
+    assert "note: couldn't read PyPI (not there or not reachable) for 1 package." in r.output
+    assert "Every checked package is safe" not in r.output
+    r = run("check-all", "-d", str(project), "-f", "json")
+    [entry] = json.loads(r.output)["results"]
+    assert entry["unchecked"] and entry["current_version"] == "2.2.5"
+
+
 def test_check_all_without_dependency_files(tmp_path):
     r = run("check-all", "-d", str(tmp_path))
     assert r.exit_code == 2 and "No dependency files found" in r.output

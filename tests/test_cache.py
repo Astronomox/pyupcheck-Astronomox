@@ -218,7 +218,7 @@ def test_without_sqlite_entries_merge_into_memory(tmp_path, monkeypatch):
     from depshift import cache
     monkeypatch.setattr(cache, "CACHE_DIR", tmp_path)
     monkeypatch.setattr(cache, "sqlite3", None)
-    monkeypatch.setattr(cache, "_opened", None)
+    cache._close()  # (as at exit: the connections open now are closed, and the next use starts afresh)
     cache.cache_set("k", "here")
     assert cache.merge([("k", 1.0, "older"), ("j", 1.0, "new")]) == 1
     assert cache.export(["k", "j"]) == [("j", 1.0, "new"), ("k", cache.export(["k"])[0][1], "here")]
