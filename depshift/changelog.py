@@ -79,13 +79,25 @@ def _slim_version(data: dict) -> dict:
 _PARSED_FROM = 1000  # characters: a shorter text parses faster than it is looked up
 
 
+_KEPT_FORMAT = 1  # how a kept parse is stored: a new one starts afresh
+
+
 @lru_cache(maxsize=1)
 def _parser_id() -> str:
-    """pyupcheck's version and the parser module's size and time: what a kept
-    parse is good for."""
-    from depshift import __version__, release_notes
-    st = os.stat(release_notes.__file__)
-    return f"{__version__}:{st.st_size}:{st.st_mtime_ns}"
+    """What a kept parse is good for: the parser module's text (it imports
+    nothing else of pyupcheck's). An upgrade that leaves the parser as it
+    was keeps every parse: keyed by pyupcheck's version, the first check
+    after each upgrade parsed every note again."""
+    from depshift import release_notes
+    with open(release_notes.__file__, "rb") as f:
+        return f"{_KEPT_FORMAT}:{hashlib.sha256(f.read()).hexdigest()}"
+
+
+# Parsing is pure Python, so threads parsing at once only take turns. One at
+# a time, the other threads' cache lookups no longer each wait behind every
+# parse for their turn to run Python again (most of a check's time when an
+# upgrade meant parsing every note again).
+_one_parse_at_a_time = threading.Lock()
 
 
 def _kept_parse(kind: str, text: str, args: tuple, parse) -> tuple[list[ChangeEntry], list[str]]:
@@ -103,7 +115,8 @@ def _kept_parse(kind: str, text: str, args: tuple, parse) -> tuple[list[ChangeEn
                     list(kept["seen"]))
         except (TypeError, KeyError):
             pass  # not this parser's: parsed again
-    entries, seen = parse()
+    with _one_parse_at_a_time:
+        entries, seen = parse()
     cache_set(key, {"entries": [asdict(e) for e in entries], "seen": list(seen)})
     return entries, seen
 

@@ -57,13 +57,36 @@ def test_report_names_stages_sites_and_the_cache():
     assert "1 failed or not found" in raw and "slowest 1.5 s" in raw
     assert "failed" not in next(ln for ln in lines if ln.lstrip().startswith("pypi.org"))
     assert "1 failed or not found" in next(ln for ln in lines if ln.lstrip().startswith("github.com"))
-    assert lines[-1] == "  cache: 2 reads (1 found), 1 writes, 0.04 s"
+    assert lines[-1] == "  cache: 2 reads (1 found), 1 writes, 0.04 s summed"
+
+
+def test_a_stage_says_how_long_it_ran_and_its_time_summed(monkeypatch):
+    """Two dependencies in a stage at once: it ran 4 s, their times sum to 6 s."""
+    from types import SimpleNamespace
+    clock = [100.0]
+    monkeypatch.setattr(timings, "time", SimpleNamespace(perf_counter=lambda: clock[0]))
+    first, second = timings.stage("notes"), timings.stage("notes")
+    first.__enter__()
+    clock[0] = 101.0
+    second.__enter__()
+    clock[0] = 103.0
+    first.__exit__(None, None, None)
+    clock[0] = 104.0
+    second.__exit__(None, None, None)
+    clock[0] = 110.0
+    with timings.stage("scan"):  # a stage still running is counted up to now
+        clock[0] = 110.5
+        text = timings.report(total=11.0)
+    notes = next(ln for ln in text.splitlines() if "release notes" in ln)
+    assert notes.endswith("4.00 s     6.00 s  (2x)")
+    scan = next(ln for ln in text.splitlines() if "reading your code" in ln)
+    assert scan.endswith("0.50 s     0.00 s  (0x)")
 
 
 def test_a_run_served_from_the_cache_says_so():
     text = timings.report()
     assert "network: no requests (everything came from the cache)" in text
-    assert "work, summed" not in text
+    assert "stages" not in text
 
 
 def _mock_client(monkeypatch, handler):
