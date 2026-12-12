@@ -1,0 +1,28 @@
+name: perf-windows (temporary)
+
+# Temporary: times check-all --deep on Windows for 0.29.0, 0.29.1 and this
+# branch. Removed before the branch is merged.
+on:
+  push:
+    branches: [claude/fervent-allen-b3drnp]
+    paths: [".github/workflows/perf-windows.yml", ".github/perf/**", "depshift/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  first-run:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.12"
+
+      - name: Install pyupcheck's dependencies
+        run: pip install httpx rich click packaging
+
+      - name: Time the runs
+        run: python .github/perf/first_run.py
