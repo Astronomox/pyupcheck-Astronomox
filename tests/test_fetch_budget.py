@@ -294,6 +294,75 @@ def test_long_release_notes_are_parsed_once(monkeypatch):
     assert len(parsed) == 3  # another parser's are parsed again
 
 
+def test_kept_parses_outlive_an_upgrade_that_leaves_the_parser_alone(monkeypatch):
+    """Keyed by pyupcheck's version, the first check after each upgrade
+    parsed every note again (most of its time)."""
+    import depshift
+    cl._parser_id.cache_clear()
+    try:
+        before = cl._parser_id()
+        monkeypatch.setattr(depshift, "__version__", "99.0.0")
+        cl._parser_id.cache_clear()
+        assert cl._parser_id() == before
+    finally:
+        cl._parser_id.cache_clear()
+
+
+def test_kept_parses_end_with_any_change_to_the_parser(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from depshift import release_notes
+    copy = tmp_path / "release_notes.py"
+    copy.write_bytes(Path(release_notes.__file__).read_bytes())
+    monkeypatch.setattr(release_notes, "__file__", str(copy))
+    cl._parser_id.cache_clear()
+    try:
+        before = cl._parser_id()
+        copy.write_bytes(copy.read_bytes() + b"\n# one more line\n")
+        cl._parser_id.cache_clear()
+        assert cl._parser_id() != before
+    finally:
+        cl._parser_id.cache_clear()
+
+
+def test_long_release_notes_are_parsed_one_at_a_time(monkeypatch):
+    """Parsing is pure Python: threads parsing at once only take turns, and
+    each of their cache lookups waited behind every parse to run again."""
+    running, most = [0], [0]
+    lock = threading.Lock()
+
+    def parse(text, version, default_section):
+        with lock:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+        time.sleep(0.02)
+        with lock:
+            running[0] -= 1
+        return []
+
+    monkeypatch.setattr(cl, "_parse_text", parse)
+    texts = [f"## Removed {n}\n\n" + "- `pkg.f()` was removed.\n" * 60 for n in range(4)]
+    threads = [threading.Thread(target=cl.parse_changelog_text, args=(t, "2.0.0")) for t in texts]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert most == [1]
+
+
+def test_the_parser_imports_nothing_else_of_pyupcheck():
+    """What kept parses are keyed by: release_notes.py's text alone."""
+    import ast
+    from pathlib import Path
+
+    from depshift import release_notes
+    tree = ast.parse(Path(release_notes.__file__).read_text(encoding="utf-8"))
+    imported = [a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names]
+    imported += [n.module or "." for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
+    assert not any(isinstance(n, ast.ImportFrom) and n.level for n in ast.walk(tree))
+    assert not [m for m in imported if m.split(".")[0] == "depshift"]
+
+
 def test_a_kept_sectioned_changelog_still_names_its_versions(monkeypatch):
     text = "".join(f"## {v}\n\n" + "- `pkg.f()` is deprecated.\n" * 20 for v in ("1.0.0", "1.1.0", "2.0.0"))
     seen, again = set(), set()

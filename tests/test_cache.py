@@ -156,21 +156,27 @@ def test_a_database_that_fails_during_a_run(tmp_path, monkeypatch):
     from depshift import cache
     monkeypatch.setattr(cache, "CACHE_DIR", tmp_path)
     cache.cache_set("k", 1)
+    real = cache._borrow
+
+    def failing(err):
+        monkeypatch.setattr(cache, "_borrow", lambda: _Failing(err))
+
     # busy (another process writing for longer than the timeout): a miss
-    monkeypatch.setattr(cache, "_conn", _Failing(sqlite3.OperationalError("database is locked")))
+    failing(sqlite3.OperationalError("database is locked"))
     assert cache.cache_get("k") is None
     cache.cache_set("k", 2)  # dropped, quietly
     assert cache.prune(limit=0) == 0
     assert cache.usage() == (0, 0)
     # damaged: removed and made again, once
-    monkeypatch.setattr(cache, "_conn", _Failing(sqlite3.DatabaseError("database disk image is malformed")))
+    failing(sqlite3.DatabaseError("database disk image is malformed"))
     assert cache.cache_get("k") is None
+    monkeypatch.setattr(cache, "_borrow", real)
     cache.cache_set("k", 3)
     assert cache.cache_get("k") == 3
     # damaged again in the same run: kept in memory from then on
-    cache._conn.close()  # the database made again, which the double replaces
-    monkeypatch.setattr(cache, "_conn", _Failing(sqlite3.DatabaseError("database disk image is malformed")))
+    failing(sqlite3.DatabaseError("database disk image is malformed"))
     cache.cache_set("k", 4)
+    monkeypatch.setattr(cache, "_borrow", real)
     assert cache.cache_get("k") is None  # the failing write was dropped
     cache.cache_set("k", 5)
     assert cache.cache_get("k") == 5
@@ -212,8 +218,7 @@ def test_without_sqlite_entries_merge_into_memory(tmp_path, monkeypatch):
     from depshift import cache
     monkeypatch.setattr(cache, "CACHE_DIR", tmp_path)
     monkeypatch.setattr(cache, "sqlite3", None)
-    monkeypatch.setattr(cache, "_opened", None)
-    monkeypatch.setattr(cache, "_conn", None)
+    cache._close()  # (as at exit: the connections open now are closed, and the next use starts afresh)
     cache.cache_set("k", "here")
     assert cache.merge([("k", 1.0, "older"), ("j", 1.0, "new")]) == 1
     assert cache.export(["k", "j"]) == [("j", 1.0, "new"), ("k", cache.export(["k"])[0][1], "here")]
@@ -242,8 +247,11 @@ def test_a_merge_the_database_refuses_says_so(tmp_path, monkeypatch):
             if sql == "ROLLBACK":
                 raise sqlite3.OperationalError("no transaction")
             raise sqlite3.OperationalError("database is locked")
+
+        def close(self):
+            pass
     monkeypatch.setattr(cache, "CACHE_DIR", tmp_path)
-    monkeypatch.setattr(cache, "_database", lambda: Busy())
+    monkeypatch.setattr(cache, "_borrow", lambda: Busy())
     assert cache.merge([("k", 1.0, "v")]) == -1
 
 
@@ -251,3 +259,83 @@ def test_a_disabled_cache_merges_nothing(monkeypatch):
     from depshift import cache
     monkeypatch.setattr(cache, "_disabled", True)
     assert cache.merge([("k", 1.0, "v")]) == 0
+
+
+# ── one connection per lookup ─────────────────────────────────────────────────
+
+def test_a_lookup_in_progress_holds_up_no_other(tmp_path, monkeypatch):
+    """Each lookup borrows a connection of its own. With one connection
+    behind a lock, a thread waiting to run Python again after its database
+    call held up every other thread's lookups (most of a slow check)."""
+    import threading
+
+    from depshift import cache
+    monkeypatch.setattr(cache, "CACHE_DIR", tmp_path)
+    cache.cache_set("k", "v")
+    holding, done = threading.Event(), threading.Event()
+
+    def hold():
+        with cache._connection():
+            holding.set()
+            done.wait(10)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    try:
+        assert holding.wait(10)
+        assert cache.cache_get("k") == "v"
+        cache.cache_set("j", 1)
+        assert cache.cache_get("j") == 1
+    finally:
+        done.set()
+        t.join()
+
+
+def test_connections_are_few_and_reused(tmp_path, monkeypatch):
+    import threading
+
+    from depshift import cache
+    monkeypatch.setattr(cache, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(cache, "_MAX_CONNECTIONS", 2)
+    errors = []
+
+    def work(n):
+        try:
+            for i in range(50):
+                cache.cache_set(f"{n}:{i}", i)
+                assert cache.cache_get(f"{n}:{i}") == i
+        except Exception as e:  # pragma: no cover - reported below
+            errors.append(e)
+
+    threads = [threading.Thread(target=work, args=(n,)) for n in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert not errors and not any(t.is_alive() for t in threads)  # more threads than connections: they wait
+    assert cache._count <= 2 and len(cache._idle) == cache._count
+    assert cache.usage()[0] == 400
+
+
+def test_exit_closes_every_connection(tmp_path, monkeypatch):
+    import threading
+
+    from depshift import cache
+    monkeypatch.setattr(cache, "CACHE_DIR", tmp_path)
+    barrier = threading.Barrier(3)
+
+    def work(n):
+        with cache._connection():
+            barrier.wait(10)  # three connections open at once
+        cache.cache_set(f"k{n}", n)
+
+    threads = [threading.Thread(target=work, args=(n,)) for n in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert len(cache._idle) == 3
+    cache._close()
+    assert not cache._idle
+    assert not (tmp_path / f"{cache.DB_NAME}-wal").exists()  # the last one closed folds the log in
+    assert cache.cache_get("k2") == 2  # and a later lookup opens it again

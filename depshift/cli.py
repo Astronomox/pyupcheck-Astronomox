@@ -193,7 +193,7 @@ def check(package, target_version, directory, github_token, fmt, output, fail_on
 
     if result is None:
         if not quiet:
-            console.print(f"[red]{esc(package)}:[/] not found on PyPI. Check the name: "
+            console.print(f"[red]{esc(package)}:[/] not found on PyPI, or PyPI couldn't be reached. Check the name: "
                           f"[cyan]pyupcheck versions {esc(package)}[/]")
         sys.exit(2)
 
@@ -633,7 +633,7 @@ def explain(package, target_version, directory, deep, max_findings, effort, mode
     with console.status(f"Checking what upgrading [bold]{esc(package)}[/] breaks..."):
         r = run_check(package, target_version, directory, github_token, cfg, deep=deep, spec=spec)
     if r is None:
-        console.print(f"[red]{esc(package)}:[/] not found on PyPI.")
+        console.print(f"[red]{esc(package)}:[/] not found on PyPI, or PyPI couldn't be reached.")
         sys.exit(2)
     if r.get("up_to_date") or r.get("no_usages") or not r.get("breaking_count"):
         print_result(r, quiet=False, view=View(root=directory))

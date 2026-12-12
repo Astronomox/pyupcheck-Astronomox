@@ -2,6 +2,14 @@
 
 All notable changes to pyupcheck are documented here. Times were measured on a cloud machine with a fast connection to PyPI and GitHub unless an entry says otherwise. Byte and request counts don't depend on the machine; times mostly depend on the connection (see 0.28.1).
 
+## [0.29.2] - 2026-12-12
+
+### Fixed
+- **An upgrade keeps parsed release notes.** Parses were kept under pyupcheck's version, so the first check after every upgrade parsed every note again: on a FastAPI project with 69 pinned dependencies, 475 to 599 parses and most of the run. A Windows laptop reported 33.0 s for 0.29.1's first run after upgrading, where 0.29.0's had taken 12.4 s. Parses are now kept under the parser's own text, so an upgrade that leaves the parser alone keeps every one: on that project, on a cloud machine, the first check after such an upgrade took 1.5 s instead of 4.8 s and wrote nothing to the cache. The first check after upgrading to 0.29.2 still parses once, since the old keys can't be matched.
+- **Checks no longer queue behind the cache.** Every cache lookup used one shared SQLite connection behind one lock. While SQLite works, other threads run Python, so the thread holding the lock often had to wait for its turn behind a thread parsing release notes, and every other lookup waited too. 0.29.1 made this common, because with the project read once, the 8 parallel checks reach the release notes together. On a Windows CI machine, on that project after an upgrade, lookups spent 39.8 s summed waiting for that lock. Now each lookup uses its own connection (up to 8, reused), and release notes are parsed one at a time. Parsing is pure Python, so parallel parses only took turns. Lookups now wait 0.04 s. On that machine the run itself took as long as before: 9.7 to 10.1 s for 0.29.0, 0.29.1 and 0.29.2 alike, which is the parsing itself. The laptop's slowdown was not reproduced there.
+- **A dependency whose versions can't be looked up is reported as not checked.** It was left out of `check-all`'s report, whether it isn't on PyPI, PyPI couldn't be reached or something failed on the way. A run where every lookup failed said "0 packages" and "Every checked package is safe to upgrade". Found by making every cache call fail while measuring this release. Each one now counts as not checked, and the summary says why once: "couldn't read PyPI (not there or not reachable) for 69 packages". `check` and `explain` say "not found on PyPI, or PyPI couldn't be reached". As before, a package that couldn't be checked doesn't change the exit code.
+- **`--timings` shows how long each stage ran**, beside its time summed over the dependencies checked in parallel. The summed time includes threads waiting for each other, which is how the laptop's 33 s run showed 155 s of release notes. The cache line says its time is summed.
+
 ## [0.29.1] - 2026-12-11
 
 ### Fixed
