@@ -357,12 +357,20 @@ def is_major(cur: str | None, new: str | None) -> bool:
     return b.major > a.major
 
 
+# why a package went unchecked, from the warning that says so, for its row
+_NOT_CHECKED_BECAUSE = (("could not read: PyPI", "couldn't look up its versions"),
+                        ("current version unknown", "current version unknown"),
+                        ("check crashed", "its check crashed"))
+
+
 def _code_cell(r: dict, view: View) -> str:
     """The "Your code" cell: how many places use the package."""
     if r.get("no_usages"):
         return "[dim]not imported[/]"
     if r.get("unchecked") and not r["risks"]:
-        return "[dim]couldn't read its release notes[/]"
+        why = next((text for prefix, text in _NOT_CHECKED_BECAUSE
+                    for w in r.get("warnings", []) if w.startswith(prefix)), "couldn't read its release notes")
+        return f"[dim]{why}[/]"
     # distinct lines, as the ui's details count them
     lines = r.get("usage_lines")
     if lines is None:

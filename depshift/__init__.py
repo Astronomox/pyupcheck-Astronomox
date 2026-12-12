@@ -4,4 +4,4 @@ import time as _time
 
 STARTED = _time.perf_counter()  # for --timings: imports and setup count from here
 
-__version__ = "0.29.2"
+__version__ = "0.30.0"
