@@ -39,6 +39,8 @@ if os.environ.get("PROBE"):
             self.release()
 
     probe = c._lock = Probe()
+    if hasattr(c, "_returned"):  # its wait-condition must use the same lock
+        c._returned = threading.Condition(probe.lock)
     late = []
 
     def ticker():
@@ -57,6 +59,10 @@ if os.environ.get("PROBE"):
               f"p90 {late[n * 9 // 10] * 1e3:.1f} ms, max {late[-1] * 1e3:.0f} ms", file=sys.stderr)
 
     atexit.register(report)
+
+if os.environ.get("HIRES") and sys.platform == "win32":
+    import ctypes
+    ctypes.WinDLL("winmm").timeBeginPeriod(1)  # waits wake within 1 ms, not 15.6
 
 sys.argv = ["pyupcheck", *sys.argv[2:]]
 from depshift.cli import main  # noqa: E402

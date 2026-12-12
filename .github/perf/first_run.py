@@ -2,6 +2,7 @@
 on the first run after an upgrade (kept parses no longer match) and on the
 run after it. Prints the --timings lines of every run."""
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -88,9 +89,11 @@ def install(version):
     return target
 
 
-def run(label, code, cache, *extra, probe=False):
+def run(label, code, cache, *extra, probe=False, hires=False):
     env = dict(os.environ, PYUPCHECK_CACHE_DIR=str(cache), PYUPCHECK_NO_GH_AUTH="1", COLUMNS="120",
                PYTHONIOENCODING="utf-8")
+    if hires:
+        env["HIRES"] = "1"
     for k in ("GITHUB_TOKEN", "GH_TOKEN"):
         env.pop(k, None)
     if probe:
@@ -109,10 +112,16 @@ def run(label, code, cache, *extra, probe=False):
 
 
 def upgraded(code):
-    """What an upgrade does to kept parses: the parser's file is new."""
-    f = Path(code) / "depshift" / "release_notes.py"
-    now = time.time()
-    os.utime(f, (now, now))
+    """An upgrade that changes the parser: no kept parse matches."""
+    with open(Path(code) / "depshift" / "release_notes.py", "a", encoding="utf-8") as f:
+        f.write(f"\n# {time.time()}\n")
+
+
+def bumped(code):
+    """An upgrade that leaves the parser alone: only the version changes."""
+    f = Path(code) / "depshift" / "__init__.py"
+    f.write_text(re.sub(r'__version__ = "([^"]+)"', r'__version__ = "\1.post1"', f.read_text(encoding="utf-8")),
+                 encoding="utf-8")
 
 
 def main():
@@ -124,15 +133,19 @@ def main():
     run("0.29.0 cold (fills the cache)", codes["0.29.0"], base)
     run("0.29.0 warm", codes["0.29.0"], base)
     summary = []
+    subprocess.run([sys.executable, str(HERE / "gil_handoff.py")], check=False)
+    variants = [(name, code, False) for name, code in codes.items()] + [("branch+1ms", ROOT, True)]
     for rep in (1, 2):
-        for name, code in codes.items():
+        for name, code, hires in variants:
             cache = WORK / f"cache-{name}-{rep}"
             shutil.rmtree(cache, ignore_errors=True)
             shutil.copytree(base, cache)
             upgraded(code)
-            first = run(f"{name} first run after an upgrade (#{rep})", code, cache, probe=rep == 2)
-            again = run(f"{name} the run after (#{rep})", code, cache, probe=rep == 2)
+            first = run(f"{name} first run after an upgrade (#{rep})", code, cache, probe=rep == 2, hires=hires)
+            again = run(f"{name} the run after (#{rep})", code, cache, probe=rep == 2, hires=hires)
             summary.append((name, rep, first, again))
+    bumped(ROOT)
+    run("branch after an upgrade that leaves the parser alone", ROOT, WORK / "cache-branch-2")
     for name in ("0.29.1", "branch"):
         cache = WORK / f"cache-{name}-j1"
         shutil.copytree(base, cache)
@@ -140,7 +153,7 @@ def main():
         run(f"{name} first run after an upgrade, -j 1", codes[name], cache, "-j", "1")
     print("\nSUMMARY (seconds): version, repeat, first run after an upgrade, the run after")
     for name, rep, first, again in summary:
-        print(f"  {name:8} #{rep}  {first:6.1f}  {again:6.1f}")
+        print(f"  {name:10} #{rep}  {first:6.1f}  {again:6.1f}")
 
 
 if __name__ == "__main__":
