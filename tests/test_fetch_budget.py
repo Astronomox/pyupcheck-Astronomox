@@ -278,6 +278,34 @@ def test_a_project_without_github_releases_is_not_asked_again_each_run(monkeypat
     assert cache.cache_get("gh-releases:o/r") is None
 
 
+def test_a_projects_releases_read_before_come_back_in_one_read(monkeypatch):
+    # release by release, every check parsed the short notes again and read
+    # the parses of the long ones one at a time
+    long = "## Removed\n\n" + "".join(f"- `pkg.old{i}()` was removed: use `pkg.new{i}()`.\n" for i in range(40))
+    releases = [{"tag_name": "v2.0.0", "body": long},
+                {"tag_name": "v1.9.0", "body": "- `pkg.gone()` was removed."},
+                {"tag_name": "nightly", "body": "## 1.8.0\n\n- `pkg.older()` was removed.\n"}]
+    entries, seen = [], set()
+    cl._read_releases(releases, "pkg", entries, seen)
+    assert len(entries) > 40 and seen == {"2.0.0", "1.9.0", "1.8.0"}
+    parsed, reads = [], []
+    monkeypatch.setattr(cl, "_parse_text", lambda *a: parsed.append(a) or [])
+    monkeypatch.setattr(cl, "_parse_sections", lambda *a: parsed.append(a) or [])
+    real_get = cl.cache_get
+    monkeypatch.setattr(cl, "cache_get", lambda *a: reads.append(a[0]) or real_get(*a))
+    again, seen_again = [], set()
+    cl._read_releases(releases, "pkg", again, seen_again)
+    assert again == entries and seen_again == seen
+    assert parsed == [] and len(reads) == 1  # nothing parsed, one read
+    # a new release: the list is read afresh, the long note from its kept parse
+    cl._read_releases([{"tag_name": "v2.1.0", "body": "- `pkg.x()` was removed."}, *releases], "pkg", [], set())
+    assert len(parsed) == 3
+    # and so is it by other code than this
+    monkeypatch.setattr(cl, "_releases_reader_id", lambda: "another reader")
+    cl._read_releases(releases, "pkg", [], set())
+    assert len(parsed) == 5
+
+
 def test_long_release_notes_are_parsed_once(monkeypatch):
     text = "## Removed\n\n" + "".join(f"- `pkg.old{i}()` was removed: use `pkg.new{i}()`.\n" for i in range(40))
     first = cl.parse_changelog_text(text, "2.0.0")

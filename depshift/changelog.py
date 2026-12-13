@@ -100,6 +100,13 @@ def _parser_id() -> str:
 _one_parse_at_a_time = threading.Lock()
 
 
+def _unkept(kept: dict) -> tuple[list[ChangeEntry], list[str]]:
+    """The changes and versions a kept parse holds (TypeError or KeyError for
+    one this code didn't write)."""
+    return ([ChangeEntry(**{**e, "packages": tuple(e["packages"])}) for e in kept["entries"]],
+            list(kept["seen"]))
+
+
 def _kept_parse(kind: str, text: str, args: tuple, parse) -> tuple[list[ChangeEntry], list[str]]:
     """``parse()``'s changes, and the versions of the sections it found, for
     ``text``: from the cache when this parser has parsed the text before."""
@@ -111,8 +118,7 @@ def _kept_parse(kind: str, text: str, args: tuple, parse) -> tuple[list[ChangeEn
     kept = cache_get(key, IMMUTABLE_TTL)
     if isinstance(kept, dict):
         try:
-            return ([ChangeEntry(**{**e, "packages": tuple(e["packages"])}) for e in kept["entries"]],
-                    list(kept["seen"]))
+            return _unkept(kept)
         except (TypeError, KeyError):
             pass  # not this parser's: parsed again
     with _one_parse_at_a_time:
@@ -1175,6 +1181,53 @@ class ChangeReport:
         return bool(self.sources_ok)
 
 
+@lru_cache(maxsize=1)
+def _releases_reader_id() -> str:
+    """The parser's id, and this file's: what reads a project's releases
+    (_read_releases, _points_elsewhere) is here, so a change to either reads
+    them afresh."""
+    with open(__file__, "rb") as f:
+        return f"{_parser_id()}:{hashlib.sha256(f.read()).hexdigest()}"
+
+
+def _read_releases(releases: list[dict], package: str, entries: list[ChangeEntry], seen: set) -> None:
+    """Add the changes in a project's GitHub releases to ``entries``, and the
+    versions whose notes they hold to ``seen``. Releases this code read
+    before come back from one cache read: release by release, every check
+    parsed hundreds of short notes again and read the parses of hundreds of
+    long ones one at a time."""
+    digest = hashlib.sha256(json.dumps([_releases_reader_id(), package]).encode())
+    digest.update(json.dumps([[r.get("tag_name"), r.get("name"), r.get("body")] for r in releases]).encode())
+    key = f"releases:{digest.hexdigest()}"
+    kept = cache_get(key, NOTES_TTL)
+    if isinstance(kept, dict):
+        try:
+            got, versions = _unkept(kept)
+        except (TypeError, KeyError):
+            pass  # not this code's: read afresh
+        else:
+            entries.extend(got)
+            seen.update(versions)
+            return
+    start = len(entries)
+    found: set = set()
+    try:
+        for rel in releases:
+            tag = rel.get("tag_name", "") or rel.get("name", "")
+            ver = version_from_tag(tag, package) or version_from_tag(rel.get("name", ""), package)
+            body = rel.get("body", "") or ""
+            if ver is None:
+                # sectioned bodies still carry their own version headers
+                entries.extend(parse_sectioned_changelog(body, package, found))
+                continue
+            if not _points_elsewhere(body):  # else the changelog has this release's notes
+                found.add(ver)
+            entries.extend(parse_changelog_text(body, ver))
+    finally:
+        seen.update(found)
+    cache_set(key, {"entries": [asdict(e) for e in entries[start:]], "seen": list(found)})
+
+
 def collect_changes(package: str, current_version: str, target_version: str,
                     github_token: str | None = None, lookback=3) -> ChangeReport:
     """Get breaking/deprecated changes between two versions, reporting which
@@ -1229,17 +1282,7 @@ def collect_changes(package: str, current_version: str, target_version: str,
                 releases = f_releases.result()
                 if releases:
                     ok.append("GitHub releases")
-                for rel in releases:
-                    tag = rel.get("tag_name", "") or rel.get("name", "")
-                    ver = version_from_tag(tag, package) or version_from_tag(rel.get("name", ""), package)
-                    body = rel.get("body", "") or ""
-                    if ver is None:
-                        # sectioned bodies still carry their own version headers
-                        all_entries.extend(parse_sectioned_changelog(body, package, versions_seen))
-                        continue
-                    if not _points_elsewhere(body):  # else the changelog has this release's notes
-                        versions_seen.add(ver)
-                    all_entries.extend(parse_changelog_text(body, ver))
+                _read_releases(releases, package, all_entries, versions_seen)
             except Exception as e:
                 failed.append(f"GitHub releases ({_short_err(e)})")
 
