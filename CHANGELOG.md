@@ -2,6 +2,12 @@
 
 All notable changes to pyupcheck are documented here. Times were measured on a cloud machine with a fast connection to PyPI and GitHub unless an entry says otherwise. Byte and request counts don't depend on the machine; times mostly depend on the connection (see 0.28.1).
 
+## [0.30.1] - 2026-12-13
+
+### Changed
+- **Checks are faster, cached or not.** A project's GitHub releases come back from one cache read. Release by release, every check parsed hundreds of short notes again and read the parses of the long ones one at a time: 855 cache reads for a 69-dependency project, where 283 now do. With everything cached, that check went from 1.9–2.1 s to 1.4–1.5 s, its release notes from 1.4 s to 0.7 s. Kept parses of long notes outlive this upgrade, as the parser is unchanged.
+- **Dependencies are checked 16 at a time instead of 8** by `check-all`, `review`, `outdated`, `fix`, `watch` and `ui` (`--jobs` sets it). A day's first run of the same check, with its version lists expired and 0.15 s added to each PyPI request and 0.7–0.8 s to each GitHub one, went from 6.8 s to 5.5 s; with everything cached, 16 at a time is no slower than 8.
+
 ## [0.30.0] - 2026-12-12
 
 ### Changed

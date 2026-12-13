@@ -234,7 +234,7 @@ def check(package, target_version, directory, github_token, fmt, output, fail_on
 @click.option("--quiet", "-q", is_flag=True)
 @click.option("--since", default=None, metavar="YYYY-MM-DD")
 @click.option("--deep", is_flag=True, help="Deep mode: diff real API surfaces for every dependency (slower)")
-@click.option("--jobs", "-j", type=click.IntRange(1, 64), default=8, show_default=True,
+@click.option("--jobs", "-j", type=click.IntRange(1, 64), default=16, show_default=True,
               help="Dependencies to check in parallel")
 @click.option("--verbose", "-v", is_flag=True, help="Also list lines that release notes only mention")
 @click.option("--timings", "show_timings", is_flag=True,
@@ -341,7 +341,7 @@ def check_all(packages, directory, github_token, fmt, output, fail_on, min_sever
 @click.option("--dry-run", is_flag=True, help="Show what would change without writing")
 @click.option("--deep/--no-deep", default=True, show_default=True,
               help="Verify each candidate against the real API (slower, much more accurate)")
-@click.option("--jobs", "-j", type=click.IntRange(1, 64), default=8, show_default=True)
+@click.option("--jobs", "-j", type=click.IntRange(1, 64), default=16, show_default=True)
 @click.option("--github-token", envvar="GITHUB_TOKEN", default=None)
 @click.option("--no-cache", is_flag=True)
 @_reads_once
@@ -458,7 +458,7 @@ def fix(directory, dry_run, deep, jobs, github_token, no_cache):
 @click.option("--fail-on", type=click.Choice(["breaking", "deprecated", "any", "never"]), default="never",
               show_default=True)
 @click.option("--github-token", envvar="GITHUB_TOKEN", default=None)
-@click.option("--jobs", "-j", type=click.IntRange(1, 64), default=8, show_default=True)
+@click.option("--jobs", "-j", type=click.IntRange(1, 64), default=16, show_default=True)
 @click.option("--annotations", is_flag=True,
               help="Also print GitHub Actions annotations (one per finding, shown on the PR diff)")
 @click.option("--sarif", "sarif_out", default=None, help="Also write a SARIF file (GitHub code scanning)")
@@ -544,7 +544,7 @@ def review(base, directory, deep, output, fmt, fail_on, github_token, jobs, anno
               help="Diff real API surfaces and count what migrate can fix")
 @click.option("--bell", is_flag=True, help="Ring the terminal bell when something breaks")
 @click.option("--quiet", "-q", is_flag=True, help="Only print what breaks")
-@click.option("--jobs", "-j", type=click.IntRange(1, 64), default=8, show_default=True)
+@click.option("--jobs", "-j", type=click.IntRange(1, 64), default=16, show_default=True)
 @click.option("--github-token", envvar="GITHUB_TOKEN", default=None)
 @click.option("--no-cache", is_flag=True)
 @click.option("--cycles", type=int, default=None, hidden=True)  # for tests: stop after N polls
@@ -809,7 +809,7 @@ def migrate(package, target_version, directory, write, exclude, github_token, no
 @main.command(short_help="Browse upgrades and fix them, full screen")
 @click.option("--dir", "-d", "directory", default=".", help="Project directory")
 @click.option("--deep", is_flag=True, help="Start in deep mode (compare the real API of both versions)")
-@click.option("--jobs", "-j", type=click.IntRange(1, 64), default=8, show_default=True)
+@click.option("--jobs", "-j", type=click.IntRange(1, 64), default=16, show_default=True)
 @click.option("--exclude", "-e", multiple=True)
 @click.option("--github-token", envvar="GITHUB_TOKEN", default=None)
 @click.option("--no-cache", is_flag=True)
@@ -928,7 +928,7 @@ def ci_setup(ci_type, directory):
 @click.option("--dir", "-d", "directory", default=".")
 @click.option("--safe", is_flag=True,
               help="Also find the highest version that breaks none of your code (runs deep checks)")
-@click.option("--jobs", "-j", type=click.IntRange(1, 64), default=8, show_default=True)
+@click.option("--jobs", "-j", type=click.IntRange(1, 64), default=16, show_default=True)
 @click.option("--github-token", envvar="GITHUB_TOKEN", default=None)
 @click.option("--no-cache", is_flag=True)
 @_reads_once
