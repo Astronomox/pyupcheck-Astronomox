@@ -1,8 +1,7 @@
 name: pyupcheck review
 description: >-
-  Comment on pull requests that change Python dependency versions (Dependabot,
-  Renovate, or by hand) with the call sites each upgrade breaks and what
-  `pyupcheck migrate` can fix automatically.
+  Comment on pull requests with the lines each Python dependency upgrade
+  breaks, and what pyupcheck can fix.
 author: Oriola Abdullahi Adeola
 branding:
   icon: shield
