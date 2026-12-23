@@ -9,14 +9,17 @@
 <meta name="theme-color" content="#FFF8F0" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#141414" media="(prefers-color-scheme: dark)">
 <meta property="og:title" content="pyupcheck: know what breaks before you upgrade">
-<meta property="og:description" content="Finds every line a Python dependency upgrade breaks, before you run pip install. 100% of breaking lines caught on 56 real upgrades, zero false alarms.">
-<meta property="og:image" content="https://pyupcheck.vercel.app/banner.png">
+<meta property="og:description" content="See the lines of your code a Python dependency upgrade breaks, before you run pip install. All breaking lines caught, with no false alarms, on its benchmark of 56 real upgrades.">
+<meta property="og:image" content="https://pyupcheck.vercel.app/social.png">
+<meta property="og:image:width" content="2400">
+<meta property="og:image:height" content="1260">
+<meta property="og:image:alt" content="pyupcheck check-all --deep: flask and numpy upgrades break 3 lines; click and requests are safe">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://pyupcheck.vercel.app/">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="pyupcheck: know what breaks before you upgrade">
-<meta name="twitter:description" content="Finds every line a Python dependency upgrade breaks, before you run pip install.">
-<meta name="twitter:image" content="https://pyupcheck.vercel.app/banner.png">
+<meta name="twitter:description" content="See the lines of your code a Python dependency upgrade breaks, before you run pip install.">
+<meta name="twitter:image" content="https://pyupcheck.vercel.app/social.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 4 56 14 52 40Q46 56 32 60 18 56 12 40L8 14Z' fill='%23BEF264' stroke='%231a1a1a' stroke-width='5'/%3E%3Cpath d='M21 33 29 41 44 24' fill='none' stroke='%231a1a1a' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -516,7 +519,7 @@ footer a:hover{text-decoration:underline}
       - <span class="y-k">uses:</span> <span class="y-s">actions/checkout@v7</span>
         <span class="y-k">with:</span>
           <span class="y-k">fetch-depth:</span> <span class="y-s">0</span>
-      - <span class="y-k">uses:</span> <span class="y-s">Astronomox/pyupcheck-Astronomox@v0.30.0</span>
+      - <span class="y-k">uses:</span> <span class="y-s">Astronomox/pyupcheck-Astronomox@v0.30.1</span>
         <span class="y-k">with:</span>
           <span class="y-k">fail-on:</span> <span class="y-s">breaking</span>  <span class="y-c"># or: never</span></pre>
     </div>

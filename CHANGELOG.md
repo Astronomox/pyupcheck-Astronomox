@@ -2,6 +2,13 @@
 
 All notable changes to pyupcheck are documented here. Times were measured on a cloud machine with a fast connection to PyPI and GitHub unless an entry says otherwise. Byte and request counts don't depend on the machine; times mostly depend on the connection (see 0.28.1).
 
+## [0.30.2] - 2026-12-23
+
+### Documentation
+- **The PyPI page shows its screenshots.** The README's four images and its links to files were relative paths, which lead nowhere on PyPI. They are full addresses now, and a test keeps them so.
+- A link to the website previews with a 1200×630 card of real output instead of a small banner, and its description no longer says it finds every line an upgrade breaks: the figure is from the project's own benchmark.
+- PyPI metadata: a clearer summary, more keywords and classifiers, and a link to the changelog.
+
 ## [0.30.1] - 2026-12-13
 
 ### Changed
