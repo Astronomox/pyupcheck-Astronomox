@@ -4,18 +4,24 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyupcheck"
-version = "0.30.1"
-description = "Check if upgrading a Python dependency will break your code"
+version = "0.30.2"
+description = "See which lines of your code a dependency upgrade breaks, before you upgrade"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
 authors = [{name = "Oriola Abdullahi Adeola"}]
-keywords = ["cli", "dependency", "upgrade", "migration", "breaking-changes"]
+keywords = ["cli", "dependency", "upgrade", "migration", "breaking-changes", "deprecation", "changelog", "static-analysis", "ci"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Software Development :: Quality Assurance",
 ]
 dependencies = [
@@ -39,6 +45,7 @@ pyupcheck = "depshift.cli:main"
 
 [project.urls]
 Homepage = "https://pyupcheck.vercel.app/"
+Changelog = "https://github.com/Astronomox/pyupcheck-Astronomox/blob/main/CHANGELOG.md"
 Repository = "https://github.com/Astronomox/pyupcheck-Astronomox"
 Issues = "https://github.com/Astronomox/pyupcheck-Astronomox/issues"
 Author = "https://abdullahioriola.vercel.app/"

@@ -25,3 +25,10 @@ def test_the_action_example_names_a_current_release():
         assert pins, f"{name} has no action example"
         for pin in pins:
             assert Version(pin) in (current, previous), f"{name} pins v{pin}: use v{previous} or v{current}"
+
+
+def test_the_readmes_links_work_on_pypi_too():
+    # PyPI shows the README without the repository around it: a relative path
+    # leads nowhere there, so its screenshots didn't show
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert re.findall(r'(?:src="|href="|\]\()((?!https?:|#|mailto:)[^")\s]+)', readme) == []

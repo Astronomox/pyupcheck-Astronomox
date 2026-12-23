@@ -5,16 +5,16 @@
 [![PyPI](https://img.shields.io/pypi/v/pyupcheck?color=BEF264&labelColor=1a1a1a)](https://pypi.org/project/pyupcheck/)
 [![Python](https://img.shields.io/pypi/pyversions/pyupcheck?color=7DD3FC&labelColor=1a1a1a)](https://pypi.org/project/pyupcheck/)
 [![CI](https://github.com/Astronomox/pyupcheck-Astronomox/actions/workflows/ci.yml/badge.svg)](https://github.com/Astronomox/pyupcheck-Astronomox/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-FDE047?labelColor=1a1a1a)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-FDE047?labelColor=1a1a1a)](https://github.com/Astronomox/pyupcheck-Astronomox/blob/main/LICENSE)
 
-<p align="center"><img src="docs/check-all.svg" alt="pyupcheck check-all --deep: flask and numpy upgrades break 3 lines, requests and click are safe, and it prints the migrate commands that fix them" width="820"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/Astronomox/pyupcheck-Astronomox/main/docs/check-all.svg" alt="pyupcheck check-all --deep: flask and numpy upgrades break 3 lines, requests and click are safe, and it prints the migrate commands that fix them" width="820"></p>
 
 - **Accurate:** on 56 real upgrades (Django, Flask, NumPy, pandas, Pydantic, SQLAlchemy and more), deep mode catches **100%** of breaking lines with **no false alarms**. On a real 2018 Flask app upgraded to today's releases, it reports 17 breaking lines and 2 deprecated ones, each confirmed against the new versions.
 - **Fixes, not just warnings:** `pyupcheck migrate` rewrites moved names, renamed arguments and keyword-only calls, checked against the new version's real API.
 - **Wide reach:** **96.7%** of the 1,000 most-downloaded PyPI packages can be deep-checked. It works with pip, uv, Poetry, PDM, Pipenv, conda and pixi, plus Jupyter notebooks.
 - **Fits your workflow:** a GitHub Action that comments on dependency PRs, `watch` mode, and a VS Code extension.
 
-Website: [pyupcheck.vercel.app](https://pyupcheck.vercel.app) · Changes: [CHANGELOG.md](CHANGELOG.md)
+Website: [pyupcheck.vercel.app](https://pyupcheck.vercel.app) · Changes: [CHANGELOG.md](https://github.com/Astronomox/pyupcheck-Astronomox/blob/main/CHANGELOG.md)
 
 ## Install
 
@@ -65,15 +65,15 @@ pip install "pyupcheck[ui]"
 pyupcheck ui
 ```
 
-<p align="center"><img src="docs/ui.svg" alt="pyupcheck ui: a table of the project's packages with flask and numpy breaking, and flask's breaking line, release note and replacement in the side panel" width="820"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/Astronomox/pyupcheck-Astronomox/main/docs/ui.svg" alt="pyupcheck ui: a table of the project's packages with flask and numpy breaking, and flask's breaking line, release note and replacement in the side panel" width="820"></p>
 
 Every dependency fills in its row as it is checked, with what needs attention first. Move through the table to see each package's breaking lines, release notes and replacements in the side panel. Press **m** to preview what `migrate` can rewrite: the diff, and what still needs a manual change. In the preview, **w** applies the fixes after you confirm, and the package is checked again.
 
-<p align="center"><img src="docs/ui-fixes.svg" alt="The fix preview for numpy: np.float_ rewritten to np.float64 in a diff, and np.cast listed as a change that needs you" width="820"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/Astronomox/pyupcheck-Astronomox/main/docs/ui-fixes.svg" alt="The fix preview for numpy: np.float_ rewritten to np.float64 in a diff, and np.cast listed as a change that needs you" width="820"></p>
 
 The details also show **where your code uses the package**: the files with the most uses, and the first lines of each, with lines that break marked. Press **u** for the full list of every line, file by file.
 
-<p align="center"><img src="docs/ui-usages.svg" alt="Every line that uses numpy, with the two that break marked" width="820"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/Astronomox/pyupcheck-Astronomox/main/docs/ui-usages.svg" alt="Every line that uses numpy, with the two that break marked" width="820"></p>
 
 Keys: **f** cycles the filter (all, needs attention, used by your code), **d** switches deep mode on or off, **r** re-checks, **v** shows low-confidence mentions, **q** quits. On a narrow window the table and the details stack.
 
@@ -213,7 +213,7 @@ pyupcheck cache-clear
 
 ## Editor: VS Code
 
-`editors/vscode` is a VS Code extension: breaking usages show as errors on their lines (deprecations as warnings, notebook findings on their cell), a quick fix runs `pyupcheck migrate`, and it re-checks when a requirements file, `pyproject.toml` or lockfile is saved. CI builds it as a `.vsix` (the `pyupcheck-vscode` artifact): install it with `code --install-extension pyupcheck-vscode.vsix`. See [editors/vscode/README.md](editors/vscode/README.md).
+`editors/vscode` is a VS Code extension: breaking usages show as errors on their lines (deprecations as warnings, notebook findings on their cell), a quick fix runs `pyupcheck migrate`, and it re-checks when a requirements file, `pyproject.toml` or lockfile is saved. CI builds it as a `.vsix` (the `pyupcheck-vscode` artifact): install it with `code --install-extension pyupcheck-vscode.vsix`. See [editors/vscode/README.md](https://github.com/Astronomox/pyupcheck-Astronomox/blob/main/editors/vscode/README.md).
 
 ## Output formats
 
@@ -245,7 +245,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: Astronomox/pyupcheck-Astronomox@v0.30.0
+      - uses: Astronomox/pyupcheck-Astronomox@v0.30.1
         # with:
         #   fail-on: breaking   # make the check fail on breaking usages
         #   deep: "false"       # changelog only (faster)
@@ -345,7 +345,7 @@ It also works where there's no code to diff directly. Type stub packages (`types
 
 ## Shared index
 
-Reading one package's release notes takes dozens of requests: GitHub releases, changelog files, docs release notes, migration guides. Without a token, GitHub allows 60 API requests an hour. So every six hours, [a workflow on this repository](.github/workflows/index.yml) reads them for 100 popular packages ([shared-index/packages.txt](shared-index/packages.txt)) exactly the way a check does. It publishes what it fetched as the files of the [`index` pre-release](https://github.com/Astronomox/pyupcheck-Astronomox/releases/tag/index), one per package.
+Reading one package's release notes takes dozens of requests: GitHub releases, changelog files, docs release notes, migration guides. Without a token, GitHub allows 60 API requests an hour. So every six hours, [a workflow on this repository](https://github.com/Astronomox/pyupcheck-Astronomox/blob/main/.github/workflows/index.yml) reads them for 100 popular packages ([shared-index/packages.txt](https://github.com/Astronomox/pyupcheck-Astronomox/blob/main/shared-index/packages.txt)) exactly the way a check does. It publishes what it fetched as the files of the [`index` pre-release](https://github.com/Astronomox/pyupcheck-Astronomox/releases/tag/index), one per package.
 
 A check downloads the file of each dependency the index has, verifies it against the SHA-256 in the index's manifest, and adds its entries to your cache. Each entry is dated to when it was fetched. From there everything works as before. The results are the same, and so are the freshness rules: notes fetched before a newer release came out are fetched again, live. pyupcheck only takes entries for the package's own project and repository. The index also has each package's release list from PyPI (each release's date and whether it was yanked: a few KB, where PyPI's full document for SQLAlchemy is 6.2 MB). A check uses it only for a day after the index read it, as long as its own copy would last, and only after PyPI's releases feed shows it is current. Any release it lacks is added from PyPI.
 
@@ -395,7 +395,7 @@ Changelogs are read from GitHub releases, root CHANGES files, per-version releas
 
 ## Security
 
-pyupcheck reads package archives, metadata and release notes it doesn't control, and projects you may have just cloned. It never installs, imports or runs any of it. It fetches only public `https` hosts, with size limits, and shows untrusted text without terminal control sequences or Markdown that could ping people. [SECURITY.md](SECURITY.md) has the full threat model and how to report a vulnerability.
+pyupcheck reads package archives, metadata and release notes it doesn't control, and projects you may have just cloned. It never installs, imports or runs any of it. It fetches only public `https` hosts, with size limits, and shows untrusted text without terminal control sequences or Markdown that could ping people. [SECURITY.md](https://github.com/Astronomox/pyupcheck-Astronomox/blob/main/SECURITY.md) has the full threat model and how to report a vulnerability.
 
 ## Contributing
 
@@ -411,7 +411,7 @@ pip install -e "."
 
 Run the tests with `python -m pytest` (no network needed; they never touch the real cache), the linters with `make lint` (ruff and mypy, both must be clean: CI checks them), and the accuracy benchmark with `make bench`.
 
-Releases are published by GitHub Actions with PyPI Trusted Publishing (no tokens): bump the version with `python bump.py X.Y.Z`, merge to `main`, then run the *Release* workflow (or push a `vX.Y.Z` tag). See [RELEASING.md](RELEASING.md).
+Releases are published by GitHub Actions with PyPI Trusted Publishing (no tokens): bump the version with `python bump.py X.Y.Z`, merge to `main`, then run the *Release* workflow (or push a `vX.Y.Z` tag). See [RELEASING.md](https://github.com/Astronomox/pyupcheck-Astronomox/blob/main/RELEASING.md).
 
 **Things that would genuinely improve the tool:**
 
@@ -477,6 +477,7 @@ No. pyupcheck needs to download the package from PyPI, so packages that are only
 | Tool | What it does | pyupcheck advantage |
 |------|-------------|---------------------|
 | `pip install --upgrade` | Upgrades blindly | pyupcheck checks first |
+| Dependabot, Renovate | Open a pull request that bumps a version | pyupcheck says which of your lines the bump breaks, and its Action comments on their pull requests |
 | `pip-audit` | Finds security vulnerabilities | pyupcheck finds API breaks |
 | `safety` | Checks known CVEs | pyupcheck checks your specific usage |
 | `pipdeptree` | Shows dependency tree | pyupcheck shows upgrade risk |
@@ -484,10 +485,11 @@ No. pyupcheck needs to download the package from PyPI, so packages that are only
 
 ## Progress
 
-What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)). Times are from a cloud machine with a fast connection to PyPI and GitHub; on a home connection a cold check takes much longer, mostly waiting on the network (see 0.28.1 in the changelog).
+What has shipped, newest first (details in [CHANGELOG.md](https://github.com/Astronomox/pyupcheck-Astronomox/blob/main/CHANGELOG.md)). Times are from a cloud machine with a fast connection to PyPI and GitHub; on a home connection a cold check takes much longer, mostly waiting on the network (see 0.28.1 in the changelog).
 
 | Version | Date | Highlights |
 |---|---|---|
+| 0.30.2 | 2026-12-23 | The PyPI page shows the screenshots and its links work; link previews show real output |
 | 0.30.1 | 2026-12-13 | Faster checks: a project's GitHub releases come back from one cache read (a cached check of 69 dependencies: 1.9–2.1 s to 1.4–1.5 s), and dependencies are checked 16 at a time instead of 8 |
 | 0.30.0 | 2026-12-12 | `check-all` exits 2 when it could check no package, instead of passing having checked nothing (PyPI unreachable with nothing cached, say); `check` does the same for its package |
 | 0.29.2 | 2026-12-12 | An upgrade keeps parsed release notes unless the parser changed: the first check after one took 1.5 s instead of 4.8 s on a 69-dependency project. Checks no longer queue behind the cache; a dependency whose versions can't be looked up is reported as not checked instead of left out; `--timings` shows how long each stage ran |
@@ -508,7 +510,7 @@ What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)). Times 
 | 0.22.1 | 2026-11-28 | False alarms from vague release notes on calls that pass the parameter fixed (found on a real Flask project); uv workspaces; `ui` fits any window; diffs fold cleanly; no trailing spaces; branch coverage 90% |
 | 0.22.0 | 2026-11-28 | Every command fits any terminal, 40 columns up; `review` in the terminal; core logic split out of the CLI; coverage 80% to 90%, enforced in CI |
 | 0.21.0 | 2026-11-27 | Strict lint and type checks (three real bugs found); one table style; `fix`, `diff`, `versions`, `scan` redone; `check-all PACKAGE...`; config mistakes reported; release-notes recall 83.5% |
-| 0.20.0 | 2026-11-27 | Security review: SSRF, terminal and Markdown injection, VS Code workspace trust, size limits, Action hardening ([SECURITY.md](SECURITY.md)) |
+| 0.20.0 | 2026-11-27 | Security review: SSRF, terminal and Markdown injection, VS Code workspace trust, size limits, Action hardening ([SECURITY.md](https://github.com/Astronomox/pyupcheck-Astronomox/blob/main/SECURITY.md)) |
 | 0.19.1 | 2026-11-27 | `ui`: where your code uses each package (`u` lists every line); status no longer cut off |
 | 0.19.0 | 2026-11-27 | `pyupcheck ui`: a full-screen app to browse upgrades, preview fixes and apply them |
 | 0.18.0 | 2026-11-26 | `check-all` results as one table; release-note mentions grouped; false alarms on FastAPI and SQLAlchemy projects fixed |
@@ -528,7 +530,7 @@ What has shipped, newest first (details in [CHANGELOG.md](CHANGELOG.md)). Times 
 | 0.7.0 | 2026-11-20 | `migrate`: verified, mechanical rewrites |
 | 0.6.0 | 2026-11-20 | Accuracy overhaul, accuracy benchmark, lockfiles, object tracking, parallel `check-all`, Trusted Publishing |
 
-Where it stands now: deep mode catches 100% of breaking lines on 56 real upgrades with no false alarms; release notes alone catch 86.9%, also with no false alarms; on a real Flask app it reports 17 breaking lines and 2 deprecated ones, all confirmed; with `--deep` on the Python Data Science Handbook's notebooks (pandas 0.18 → 3.1, scikit-learn 0.17 → 1.10 and five more) it reports 126 breaking lines and 4 deprecated ones, each checked (0.23.3 gave 817 and 600 findings); `check-all` reads saleor's 4,390 files against all 103 of its dependencies in about a minute; `migrate` gets 8 of 8 rewrite cases exactly right; 96.7% of the top 1,000 PyPI packages can be deep-checked. There are 1,209 tests on Python 3.10 to 3.14, at 92.1% coverage of lines and branches.
+Where it stands now: deep mode catches 100% of breaking lines on 56 real upgrades with no false alarms; release notes alone catch 86.9%, also with no false alarms; on a real Flask app it reports 17 breaking lines and 2 deprecated ones, all confirmed; with `--deep` on the Python Data Science Handbook's notebooks (pandas 0.18 → 3.1, scikit-learn 0.17 → 1.10 and five more) it reports 126 breaking lines and 4 deprecated ones, each checked (0.23.3 gave 817 and 600 findings); `check-all` reads saleor's 4,390 files against all 103 of its dependencies in about a minute; `migrate` gets 8 of 8 rewrite cases exactly right; 96.7% of the top 1,000 PyPI packages can be deep-checked. There are 1,210 tests on Python 3.10 to 3.14, at 92.1% coverage of lines and branches.
 
 ## Roadmap
 
