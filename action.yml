@@ -22,7 +22,9 @@ inputs:
     description: Post (or update) a comment on the pull request.
     default: "true"
   fail-on:
-    description: Fail the check on breaking, deprecated, any, or never.
+    description: >-
+      Fail the check on breaking, deprecated, any, or never. It also fails,
+      whatever this says, when no changed dependency could be checked.
     default: "never"
   annotations:
     description: Annotate each finding on its line in the PR diff.
@@ -135,6 +137,11 @@ runs:
       env:  # never expanded into the script itself
         BREAKING: ${{ steps.review.outputs.breaking }}
         FAIL_ON: ${{ inputs.fail-on }}
+        STATUS: ${{ steps.review.outputs.status }}
       run: |
-        echo "pyupcheck found $BREAKING breaking usage(s) (fail-on: $FAIL_ON)"
+        if [ "$STATUS" = 2 ]; then
+          echo "::error::pyupcheck could not check any changed dependency; the report above says why"
+        else
+          echo "pyupcheck found $BREAKING breaking usage(s) (fail-on: $FAIL_ON)"
+        fi
         exit 1

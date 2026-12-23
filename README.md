@@ -245,7 +245,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: Astronomox/pyupcheck-Astronomox@v0.30.1
+      - uses: Astronomox/pyupcheck-Astronomox@v0.30.2
         # with:
         #   fail-on: breaking   # make the check fail on breaking usages
         #   deep: "false"       # changelog only (faster)
@@ -256,6 +256,8 @@ jobs:
 ```
 
 Each finding is also annotated on its line in the PR diff (`annotations: "false"` to turn that off).
+
+When none of the changed dependencies could be checked (PyPI unreachable, or nothing to read for them), the check fails whatever `fail-on` says, and `pyupcheck review` exits 2. To skip a package pyupcheck can't read, list it in `ignore` under `[tool.pyupcheck]`.
 
 The comment is updated in place on later pushes, and the same report is written to the job summary, so it is still visible when the token can't comment (for example on pull requests from forks). Locally:
 
@@ -489,6 +491,7 @@ What has shipped, newest first (details in [CHANGELOG.md](https://github.com/Ast
 
 | Version | Date | Highlights |
 |---|---|---|
+| 0.31.0 | 2026-12-23 | `review` and its GitHub Action fail when no changed dependency could be checked, instead of passing; one package's crash no longer ends the run |
 | 0.30.2 | 2026-12-23 | The PyPI page shows the screenshots and its links work; link previews show real output |
 | 0.30.1 | 2026-12-13 | Faster checks: a project's GitHub releases come back from one cache read (a cached check of 69 dependencies: 1.9–2.1 s to 1.4–1.5 s), and dependencies are checked 16 at a time instead of 8 |
 | 0.30.0 | 2026-12-12 | `check-all` exits 2 when it could check no package, instead of passing having checked nothing (PyPI unreachable with nothing cached, say); `check` does the same for its package |
@@ -530,7 +533,7 @@ What has shipped, newest first (details in [CHANGELOG.md](https://github.com/Ast
 | 0.7.0 | 2026-11-20 | `migrate`: verified, mechanical rewrites |
 | 0.6.0 | 2026-11-20 | Accuracy overhaul, accuracy benchmark, lockfiles, object tracking, parallel `check-all`, Trusted Publishing |
 
-Where it stands now: deep mode catches 100% of breaking lines on 56 real upgrades with no false alarms; release notes alone catch 86.9%, also with no false alarms; on a real Flask app it reports 17 breaking lines and 2 deprecated ones, all confirmed; with `--deep` on the Python Data Science Handbook's notebooks (pandas 0.18 → 3.1, scikit-learn 0.17 → 1.10 and five more) it reports 126 breaking lines and 4 deprecated ones, each checked (0.23.3 gave 817 and 600 findings); `check-all` reads saleor's 4,390 files against all 103 of its dependencies in about a minute; `migrate` gets 8 of 8 rewrite cases exactly right; 96.7% of the top 1,000 PyPI packages can be deep-checked. There are 1,210 tests on Python 3.10 to 3.14, at 92.1% coverage of lines and branches.
+Where it stands now: deep mode catches 100% of breaking lines on 56 real upgrades with no false alarms; release notes alone catch 86.9%, also with no false alarms; on a real Flask app it reports 17 breaking lines and 2 deprecated ones, all confirmed; with `--deep` on the Python Data Science Handbook's notebooks (pandas 0.18 → 3.1, scikit-learn 0.17 → 1.10 and five more) it reports 126 breaking lines and 4 deprecated ones, each checked (0.23.3 gave 817 and 600 findings); `check-all` reads saleor's 4,390 files against all 103 of its dependencies in about a minute; `migrate` gets 8 of 8 rewrite cases exactly right; 96.7% of the top 1,000 PyPI packages can be deep-checked. There are 1,213 tests on Python 3.10 to 3.14, at 92.1% coverage of lines and branches.
 
 ## Roadmap
 

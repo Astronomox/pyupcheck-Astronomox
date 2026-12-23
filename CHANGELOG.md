@@ -2,6 +2,14 @@
 
 All notable changes to pyupcheck are documented here. Times were measured on a cloud machine with a fast connection to PyPI and GitHub unless an entry says otherwise. Byte and request counts don't depend on the machine; times mostly depend on the connection (see 0.28.1).
 
+## [0.31.0] - 2026-12-23
+
+### Changed
+- **`review` fails when it could check no changed dependency.** It listed them as not checked and exited 0, so a pull request passed with nothing checked. It now exits 2, whatever `--fail-on` says, and the GitHub Action fails its check saying why; the report says that no upgrade there is known to be safe. A pull request with at least one dependency checked behaves as before. A package pyupcheck has nothing to read for can be listed in `ignore` under `[tool.pyupcheck]`.
+
+### Fixed
+- **A check that crashes no longer ends `review`.** One package's error stopped the whole run with a traceback, and the Action reported "0 breaking usages" as the failure. It is now reported as not checked, with the error, as `check-all` does.
+
 ## [0.30.2] - 2026-12-23
 
 ### Documentation

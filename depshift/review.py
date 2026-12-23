@@ -191,6 +191,7 @@ def render_review(results: list[dict], max_findings: int = 10, repo_root: str = 
     dict with an optional ``fixable`` count from ``migrate``."""
     import html as _html
 
+    from depshift.project import checked_nothing
     from depshift.safe import md_code, md_text
     lines = [COMMENT_MARKER, "## pyupcheck: dependency changes in this PR", ""]
     if not results:
@@ -199,7 +200,10 @@ def render_review(results: list[dict], max_findings: int = 10, repo_root: str = 
 
     breaking = sum(r["breaking_count"] for r in results)
     unchecked = [r for r in results if r.get("unchecked")]
-    if breaking:
+    if checked_nothing(results):
+        lines.append(f"**{_count(len(results), 'changed package')} could not be checked**, so no upgrade here "
+                     "is known to be safe.")
+    elif breaking:
         # the action reads the count from "**N breaking**" at the start of this line
         lines.append(f"**{breaking} breaking** usage{'s' if breaking != 1 else ''} across "
                      f"{_count(len(results), 'changed package')}.")

@@ -105,6 +105,14 @@ def _timings(show: bool) -> None:
         click.get_current_context().call_on_close(lambda: click.echo(timings.report(), err=True))
 
 
+def _crashed(package: str, current: str | None, target: str, error: Exception) -> dict:
+    """The result of a check that raised: not checked, so that one broken
+    package doesn't sink the run."""
+    return {"package": package, "current_version": current, "target_version": target,
+            "risks": [], "safe_count": 0, "breaking_count": 0, "deprecated_count": 0,
+            "unchecked": True, "warnings": [f"check crashed ({type(error).__name__}: {error})"]}
+
+
 def _fail_if_nothing_checked(results: list[dict]) -> None:
     """A run that could check none of its packages vouches for none: say so
     on stderr (stdout may hold a report) and exit 2, as for a package that
@@ -312,12 +320,8 @@ def check_all(packages, directory, github_token, fmt, output, fail_on, min_sever
                 i = futures[fut]
                 try:
                     slots[i] = fut.result()
-                except Exception as e:  # one broken package must not sink the run
-                    slots[i] = {
-                        "package": deps[i].name, "current_version": None, "target_version": "?",
-                        "risks": [], "safe_count": 0, "breaking_count": 0, "deprecated_count": 0,
-                        "unchecked": True, "warnings": [f"check crashed ({type(e).__name__}: {e})"],
-                    }
+                except Exception as e:
+                    slots[i] = _crashed(deps[i].name, None, "?", e)
                 progress.update(task, description=f"Checked [bold]{deps[i].name}[/]")
                 progress.advance(task)
         results = [r for r in slots if r]
@@ -456,7 +460,7 @@ def fix(directory, dry_run, deep, jobs, github_token, no_cache):
               show_default=True,
               help="auto: the terminal view when you run it, Markdown (for a PR comment) when piped or with -o")
 @click.option("--fail-on", type=click.Choice(["breaking", "deprecated", "any", "never"]), default="never",
-              show_default=True)
+              show_default=True, help="Exit 1 on these findings. Exit 2 means nothing could be checked")
 @click.option("--github-token", envvar="GITHUB_TOKEN", default=None)
 @click.option("--jobs", "-j", type=click.IntRange(1, 64), default=16, show_default=True)
 @click.option("--annotations", is_flag=True,
@@ -499,7 +503,10 @@ def review(base, directory, deep, output, fmt, fail_on, github_token, jobs, anno
     changes = [c for c in changes if c.name not in ignored]
 
     def one(change):
-        return check_change(change, directory, cfg, github_token, deep)
+        try:
+            return check_change(change, directory, cfg, github_token, deep)
+        except Exception as e:
+            return _crashed(change.name, change.old, change.new, e)
 
     started = time.monotonic()
     terminal = fmt == "terminal" or (fmt == "auto" and not output and sys.stdout.isatty())
@@ -527,6 +534,7 @@ def review(base, directory, deep, output, fmt, fail_on, github_token, jobs, anno
         notes = render_github_annotations(results, directory)
         if notes:
             print(notes)
+    _fail_if_nothing_checked(results)
     sys.exit(1 if should_fail(results, fail_on) else 0)
 
 
