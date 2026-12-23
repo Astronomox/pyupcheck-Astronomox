@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyupcheck"
-version = "0.31.0"
+version = "0.31.1"
 description = "See which lines of your code a dependency upgrade breaks, before you upgrade"
 readme = "README.md"
 license = "MIT"

@@ -32,3 +32,11 @@ def test_the_readmes_links_work_on_pypi_too():
     # leads nowhere there, so its screenshots didn't show
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert re.findall(r'(?:src="|href="|\]\()((?!https?:|#|mailto:)[^")\s]+)', readme) == []
+
+
+def test_the_actions_description_fits_the_marketplace():
+    # GitHub won't publish an Action to its Marketplace with a description of
+    # 125 characters or more
+    action = (ROOT / "action.yml").read_text(encoding="utf-8")
+    folded = re.search(r"^description: >-\n((?:  .*\n)+)", action, re.M).group(1)
+    assert len(" ".join(line.strip() for line in folded.splitlines())) < 125

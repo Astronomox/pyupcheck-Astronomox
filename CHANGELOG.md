@@ -2,6 +2,11 @@
 
 All notable changes to pyupcheck are documented here. Times were measured on a cloud machine with a fast connection to PyPI and GitHub unless an entry says otherwise. Byte and request counts don't depend on the machine; times mostly depend on the connection (see 0.28.1).
 
+## [0.31.1] - 2026-12-23
+
+### Fixed
+- **The GitHub Action's description fits the GitHub Marketplace.** It was 190 characters and the Marketplace takes fewer than 125, so the Action couldn't be listed there. Nothing changes in how the Action or the package behaves.
+
 ## [0.31.0] - 2026-12-23
 
 ### Changed
