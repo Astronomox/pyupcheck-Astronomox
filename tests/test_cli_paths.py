@@ -4,6 +4,7 @@ migrate --write, outdated --safe, ci-setup, ui without Textual."""
 
 import builtins
 import json
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -193,6 +194,42 @@ def test_review_terminal_with_nothing_changed(project, monkeypatch):
     monkeypatch.setattr(review_mod, "changed_dependencies", lambda d, b: [])
     r = _review(project, "-f", "terminal")
     assert r.exit_code == 0 and "No dependency versions changed since main" in r.output
+
+
+def change(name="flask"):
+    return SimpleNamespace(name=name, old="2.2.5", new="3.1.3", raw=f"{name}==3.1.3")
+
+
+def test_review_that_can_check_nothing_fails(project, monkeypatch, tmp_path):
+    # it exited 0, so a pull request's check passed having checked nothing
+    monkeypatch.setattr(review_mod, "changed_dependencies", lambda d, b: [change(), change("jinja2")])
+    monkeypatch.setattr(cli, "check_change", lambda c, *a, **k: result(
+        package=c.name, unchecked=True, warnings=["could not read: GitHub releases (HTTP 403)"]))
+    md = tmp_path / "review.md"
+    r = _review(project, "-o", str(md))  # --fail-on never, the default
+    assert r.exit_code == 2
+    assert "error: no package could be checked, so none is known to be safe to upgrade" in r.stderr
+    report = md.read_text()
+    assert "**2 changed packages could not be checked**" in report
+    assert not re.search(r"(?m)^\*\*\d+ breaking\*\*", report)  # what the action counts
+
+
+def test_review_that_checked_some_packages_exits_as_before(project, monkeypatch):
+    monkeypatch.setattr(review_mod, "changed_dependencies", lambda d, b: [change(), change("jinja2")])
+    monkeypatch.setattr(cli, "check_change", lambda c, *a, **k: result(package=c.name, unchecked=c.name == "jinja2"))
+    r = _review(project, "-f", "md")
+    assert r.exit_code == 0 and "1 package could not be checked" in r.output
+
+
+def test_review_reports_a_check_that_crashed(project, monkeypatch):
+    # one crashed check ended the run with a traceback
+    def boom(*a, **k):
+        raise ValueError("bad wheel")
+    monkeypatch.setattr(review_mod, "changed_dependencies", lambda d, b: [change()])
+    monkeypatch.setattr(cli, "check_change", boom)
+    r = _review(project, "-f", "md")
+    assert r.exit_code == 2 and "check crashed (ValueError: bad wheel)" in r.stdout
+    assert "error: flask couldn't be checked" in r.stderr
 
 
 def test_review_md_to_stdout(project, monkeypatch):
